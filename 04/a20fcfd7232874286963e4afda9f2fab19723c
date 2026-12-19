@@ -1,0 +1,21 @@
+cmd/atlas/internal/cmdapi/cmdapi.go
+  s_751def98894495::t_ad28f1f1f428db 929
+cmd/atlas/internal/cmdapi/schema_test.go
+  s_751def98894495::t_d77ee2fd1c148b 566-685
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "04a20fcfd7232874286963e4afda9f2fab19723c",
+  "prompts": {},
+  "sessions": {
+    "s_751def98894495": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d74607857ffdsOrFdJGXqaCUsK",
+        "model": "muse-ember-1.1"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
