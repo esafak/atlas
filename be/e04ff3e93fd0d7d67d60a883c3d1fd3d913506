@@ -1,0 +1,25 @@
+cmd/atlas/go.mod
+  s_751def98894495::t_22778ad072f31d 26,32-33,40,67,84-95,99-102
+cmd/atlas/go.sum
+  s_751def98894495::t_3bf63a2697a24c 7-8,82-83,91-94,102-103,182-183,199-212,215-216,223-224,231-232,240-243,249-250,264-265,279-280,292-293,298-305
+go.mod
+  s_751def98894495::t_deaccb3f648591 14,29
+go.sum
+  s_751def98894495::t_ff89ee076c07b4 44-47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bee04ff3e93fd0d7d67d60a883c3d1fd3d913506",
+  "prompts": {},
+  "sessions": {
+    "s_751def98894495": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d74607857ffdsOrFdJGXqaCUsK",
+        "model": "muse-ember-1.1"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
