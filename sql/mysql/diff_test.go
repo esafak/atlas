@@ -709,6 +709,14 @@ func TestDiff_TiDBFunctionalIndexExpr(t *testing.T) {
 	changes, err = drv.TableDiff(mk("abs(`a-b`)"), mk("abs(a-b)"))
 	require.NoError(t, err)
 	require.NotEmpty(t, changes)
+	// `123` is a quoted identifier, 123 a numeric literal.
+	changes, err = drv.TableDiff(mk("abs(n + `123`)"), mk("abs(n + 123)"))
+	require.NoError(t, err)
+	require.NotEmpty(t, changes)
+	// `true` is a quoted identifier, true a boolean literal.
+	changes, err = drv.TableDiff(mk("abs(`true`)"), mk("abs(true)"))
+	require.NoError(t, err)
+	require.NotEmpty(t, changes)
 }
 
 func TestDiff_CanonicalExpr(t *testing.T) {
@@ -720,6 +728,13 @@ func TestDiff_CanonicalExpr(t *testing.T) {
 		// Identifiers needing quoting keep their quotes.
 		{"lower(`we``ird`)", "lower(`we``ird`)"},
 		{"abs(`a-b`)", "abs(`a-b`)"},
+		// Numeric- or literal-looking quoted identifiers keep quotes:
+		// bare 123/TRUE/NULL are literals, not identifiers.
+		{"abs(n + `123`)", "abs(n + `123`)"},
+		{"abs(`true`)", "abs(`true`)"},
+		{"abs(`TRUE`)", "abs(`TRUE`)"},
+		{"abs(`null`)", "abs(`null`)"},
+		{"abs(`1col`)", "abs(`1col`)"},
 		// Backticks inside quoted literals are preserved.
 		{"concat(`a`, '`x`')", "concat(a, '`x`')"},
 		{"concat(name, \"`x`\")", "concat(name, \"`x`\")"},
@@ -741,6 +756,12 @@ func TestDiff_TiDBGeneratedIndexName(t *testing.T) {
 		return schema.NewIndex(name).
 			AddParts(schema.NewColumnPart(schema.NewStringColumn("name", "varchar")))
 	}
+	mixedIdx := func(name string) *schema.Index {
+		return schema.NewIndex(name).AddParts(
+			schema.NewColumnPart(schema.NewStringColumn("name", "varchar")),
+			schema.NewExprPart(&schema.RawExpr{X: "lower(name)"}),
+		)
+	}
 	for _, tt := range []struct {
 		version string
 		idx     *schema.Index
@@ -751,6 +772,12 @@ func TestDiff_TiDBGeneratedIndexName(t *testing.T) {
 		{"8.0.11-TiDB-v8.5.3-serverless", exprIdx("expression_index_2"), true},
 		{"8.0.11-TiDB-v8.5.3", exprIdx("functional_index"), false},
 		{"8.0.11-TiDB-v8.5.3", colIdx("expression_index"), false},
+		// Any expression part (not only the first) triggers TiDB naming.
+		{"8.0.11-TiDB-v8.5.3", mixedIdx("expression_index"), true},
+		{"8.0.11-TiDB-v8.5.3", mixedIdx("expression_index_3"), true},
+		// Non-canonical suffixes are not generated names.
+		{"8.0.11-TiDB-v8.5.3", exprIdx("expression_index_02"), false},
+		{"8.0.11-TiDB-v8.5.3", exprIdx("expression_index_+2"), false},
 		{"5.7.25-TiDB-v3.0.0", exprIdx("expression_index"), false},
 		// MySQL keeps its own heuristic.
 		{"8.0.13", exprIdx("functional_index"), true},

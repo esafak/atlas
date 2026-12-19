@@ -173,14 +173,24 @@ func (d *diff) IsGeneratedIndexName(_ *schema.Table, idx *schema.Index) bool {
 	// mysql-server/sql/sql_table.cc#add_functional_index_to_create_list
 	const f = "functional_index"
 	// TiDB auto-generates "expression_index" (and numbered suffixes)
-	// for unnamed expression indexes, unlike MySQL's "functional_index".
-	tidbExpr := d.TiDB() && d.SupportsIndexExpr() && len(idx.Parts) > 0 && idx.Parts[0].X != nil
+	// for unnamed indexes when any key part is an expression, unlike
+	// MySQL's "functional_index". Suffixes are plain decimal (i>=2).
+	tidbExpr := false
+	if d.TiDB() && d.SupportsIndexExpr() {
+		for _, p := range idx.Parts {
+			if p.X != nil {
+				tidbExpr = true
+				break
+			}
+		}
+	}
 	switch {
 	case tidbExpr && idx.Name == "expression_index":
 		return true
 	case tidbExpr && strings.HasPrefix(idx.Name, "expression_index_"):
-		i, err := strconv.ParseInt(strings.TrimPrefix(idx.Name, "expression_index_"), 10, 64)
-		return err == nil && i > 1
+		suffix := strings.TrimPrefix(idx.Name, "expression_index_")
+		i, err := strconv.ParseInt(suffix, 10, 64)
+		return err == nil && i > 1 && strconv.FormatInt(i, 10) == suffix
 	case !d.TiDB() && d.SupportsIndexExpr() && idx.Name == f:
 		return true
 	case !d.TiDB() && d.SupportsIndexExpr() && strings.HasPrefix(idx.Name+"_", f):
@@ -247,19 +257,30 @@ func (*diff) CanonicalExpr(s string) string {
 	return b.String()
 }
 
-// isPlainIdent reports if s is an identifier that is valid unquoted:
-// ASCII letters, digits, '_' and '$', or extended (>= 0x80) characters.
+// isPlainIdent reports if s is an identifier that is valid unquoted and
+// whose bare form still parses as an identifier in an expression:
+// it must start with a letter, '_', '$' or an extended (>= 0x80)
+// character, continue with letters, digits, '_' or '$', and not be a
+// literal keyword (TRUE/FALSE/NULL). Quoted tokens failing this (e.g.
+// `123`, `true`, `a-b`) keep their quotes, so they never canonicalize
+// equal to the different bare token (123, TRUE, a-b).
 func isPlainIdent(s string) bool {
 	if s == "" {
 		return false
 	}
+	switch {
+	case strings.EqualFold(s, "true"), strings.EqualFold(s, "false"), strings.EqualFold(s, "null"):
+		return false
+	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c >= 0x80 || c == '_' || c == '$' ||
-			('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') {
-			continue
+		switch {
+		case c >= 0x80 || c == '_' || c == '$' ||
+			('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z'):
+		case '0' <= c && c <= '9' && i > 0:
+		default:
+			return false
 		}
-		return false
 	}
 	return true
 }
