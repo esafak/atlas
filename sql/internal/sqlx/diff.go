@@ -111,9 +111,11 @@ type (
 	// ExprCanonicalizer is an optional interface allows DiffDriver to
 	// canonicalize index-part expressions before comparing them. For
 	// example, MySQL/TiDB strip backtick identifier quoting, as inspected
-	// expressions are quoted while desired ones usually are not.
+	// expressions are quoted while desired ones usually are not. The
+	// table is provided so canonicalization can be limited to tokens
+	// known to be identifiers (e.g. columns) of that table.
 	ExprCanonicalizer interface {
-		CanonicalExpr(string) string
+		CanonicalExpr(*schema.Table, string) string
 	}
 )
 
@@ -466,7 +468,11 @@ func (d *Diff) partsChange(fromI, toI *schema.Index, renames map[string]string) 
 			// report a change.
 			c1, c2 := x1, x2
 			if ce, ok := d.DiffDriver.(ExprCanonicalizer); ok {
-				c1, c2 = ce.CanonicalExpr(x1), ce.CanonicalExpr(x2)
+				t := fromI.Table
+				if t == nil {
+					t = toI.Table
+				}
+				c1, c2 = ce.CanonicalExpr(t, x1), ce.CanonicalExpr(t, x2)
 			}
 			if c1 != c2 && c1 != MayWrap(c2) {
 				return schema.ChangeParts

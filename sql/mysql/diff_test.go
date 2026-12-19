@@ -717,14 +717,26 @@ func TestDiff_TiDBFunctionalIndexExpr(t *testing.T) {
 	changes, err = drv.TableDiff(mk("abs(`true`)"), mk("abs(true)"))
 	require.NoError(t, err)
 	require.NotEmpty(t, changes)
+	// TRIM(`BOTH` FROM name) trims characters of column BOTH;
+	// TRIM(BOTH FROM name) selects the trim direction.
+	changes, err = drv.TableDiff(mk("trim(`BOTH` from name)"), mk("trim(BOTH from name)"))
+	require.NoError(t, err)
+	require.NotEmpty(t, changes)
 }
 
 func TestDiff_CanonicalExpr(t *testing.T) {
 	d := &diff{}
+	col := func(n string) *schema.Column { return schema.NewStringColumn(n, "varchar") }
+	tbl := schema.NewTable("t").AddColumns(
+		col("name"), col("a"), col("b"), col("n"), col("BOTH"), col("day"), col("a-b"),
+	)
 	for _, tt := range []struct{ in, want string }{
 		{"lower(name)", "lower(name)"},
 		{"lower(`name`)", "lower(name)"},
 		{"(`a` + `b`)", "(a + b)"},
+		// Tokens that are not columns of the table keep quotes:
+		// equivalence with the bare token cannot be established.
+		{"lower(`other`)", "lower(`other`)"},
 		// Identifiers needing quoting keep their quotes.
 		{"lower(`we``ird`)", "lower(`we``ird`)"},
 		{"abs(`a-b`)", "abs(`a-b`)"},
@@ -735,6 +747,10 @@ func TestDiff_CanonicalExpr(t *testing.T) {
 		{"abs(`TRUE`)", "abs(`TRUE`)"},
 		{"abs(`null`)", "abs(`null`)"},
 		{"abs(`1col`)", "abs(`1col`)"},
+		// Keyword slots: bare BOTH/DAY select syntax, quoted are columns.
+		{"trim(`BOTH` from name)", "trim(`BOTH` from name)"},
+		{"trim(`name` from name)", "trim(name from name)"},
+		{"extract(`day` from name)", "extract(`day` from name)"},
 		// Backticks inside quoted literals are preserved.
 		{"concat(`a`, '`x`')", "concat(a, '`x`')"},
 		{"concat(name, \"`x`\")", "concat(name, \"`x`\")"},
@@ -743,8 +759,10 @@ func TestDiff_CanonicalExpr(t *testing.T) {
 		{"lower(`name)", "lower(`name)"},
 		{"lower('name)", "lower('name)"},
 	} {
-		require.Equal(t, tt.want, d.CanonicalExpr(tt.in), "input %q", tt.in)
+		require.Equal(t, tt.want, d.CanonicalExpr(tbl, tt.in), "input %q", tt.in)
 	}
+	// Without a table, nothing can be established as a column.
+	require.Equal(t, "lower(`name`)", d.CanonicalExpr(nil, "lower(`name`)"))
 }
 
 func TestDiff_TiDBGeneratedIndexName(t *testing.T) {
@@ -775,9 +793,17 @@ func TestDiff_TiDBGeneratedIndexName(t *testing.T) {
 		// Any expression part (not only the first) triggers TiDB naming.
 		{"8.0.11-TiDB-v8.5.3", mixedIdx("expression_index"), true},
 		{"8.0.11-TiDB-v8.5.3", mixedIdx("expression_index_3"), true},
-		// Non-canonical suffixes are not generated names.
+		// Non-canonical suffixes are not generated expression names.
 		{"8.0.11-TiDB-v8.5.3", exprIdx("expression_index_02"), false},
 		{"8.0.11-TiDB-v8.5.3", exprIdx("expression_index_+2"), false},
+		// ...but fall through to the column-name rule: an unnamed mixed
+		// index whose leading column is literally expression_index_02
+		// is named after that column by TiDB (ALTER TABLE ADD INDEX).
+		{"8.0.11-TiDB-v8.5.3", mixedIdx("expression_index_02"), false},
+		{"8.0.11-TiDB-v8.5.3", schema.NewIndex("expression_index_02").AddParts(
+			schema.NewColumnPart(schema.NewStringColumn("expression_index_02", "varchar")),
+			schema.NewExprPart(&schema.RawExpr{X: "lower(name)"}),
+		), true},
 		{"5.7.25-TiDB-v3.0.0", exprIdx("expression_index"), false},
 		// MySQL keeps its own heuristic.
 		{"8.0.13", exprIdx("functional_index"), true},

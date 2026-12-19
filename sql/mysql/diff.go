@@ -184,13 +184,14 @@ func (d *diff) IsGeneratedIndexName(_ *schema.Table, idx *schema.Index) bool {
 			}
 		}
 	}
-	switch {
-	case tidbExpr && idx.Name == "expression_index":
+	// Only a valid TiDB expression-index name short-circuits here.
+	// Otherwise (e.g. suffix "_02"), fall through to the column-name
+	// rule below: an unnamed mixed index whose leading column is
+	// literally named "expression_index_02" gets that name from TiDB.
+	if tidbExpr && isTiDBGeneratedExprName(idx.Name) {
 		return true
-	case tidbExpr && strings.HasPrefix(idx.Name, "expression_index_"):
-		suffix := strings.TrimPrefix(idx.Name, "expression_index_")
-		i, err := strconv.ParseInt(suffix, 10, 64)
-		return err == nil && i > 1 && strconv.FormatInt(i, 10) == suffix
+	}
+	switch {
 	case !d.TiDB() && d.SupportsIndexExpr() && idx.Name == f:
 		return true
 	case !d.TiDB() && d.SupportsIndexExpr() && strings.HasPrefix(idx.Name+"_", f):
@@ -213,21 +214,58 @@ func (d *diff) IsGeneratedIndexName(_ *schema.Table, idx *schema.Index) bool {
 	}
 }
 
+// isTiDBGeneratedExprName reports if name is a name TiDB auto-generates
+// for unnamed expression indexes: "expression_index" or that prefix with
+// a canonical decimal suffix >= 2 (TiDB formats suffixes with %d).
+func isTiDBGeneratedExprName(name string) bool {
+	const prefix = "expression_index"
+	if name == prefix {
+		return true
+	}
+	if !strings.HasPrefix(name, prefix+"_") {
+		return false
+	}
+	suffix := strings.TrimPrefix(name, prefix+"_")
+	i, err := strconv.ParseInt(suffix, 10, 64)
+	return err == nil && i > 1 && strconv.FormatInt(i, 10) == suffix
+}
+
 // CanonicalExpr implements sqlx.ExprCanonicalizer. It removes backtick
-// quoting from plain identifiers in an index-part expression, because
-// TiDB inspects expressions backticked (e.g. "lower(`name`)") while
-// desired schemas usually omit the quoting ("lower(name)"). Quoting
-// that carries meaning (e.g. `a-b` vs a-b) and expressions containing
-// unterminated quotes are returned unchanged.
-func (*diff) CanonicalExpr(s string) string {
+// quoting from an index-part expression only where both forms are
+// established to refer to the same identifier: the token is a plain
+// identifier (isPlainIdent), it names a column of t, and it does not sit
+// in a keyword slot (e.g. TRIM(BOTH FROM ...) / EXTRACT(unit FROM ...)).
+// This matters because TiDB inspects expressions backticked
+// (e.g. "lower(`name`)") while desired schemas usually omit the quoting
+// ("lower(name)"). All other quoting is preserved verbatim, so when
+// equivalence cannot be established the comparison errs toward
+// reporting a change rather than suppressing a real one. Expressions
+// containing unterminated quotes are returned unchanged.
+func (*diff) CanonicalExpr(t *schema.Table, s string) string {
 	if !strings.Contains(s, "`") {
 		return s
 	}
+	cols := map[string]bool{}
+	if t != nil {
+		for _, c := range t.Columns {
+			cols[strings.ToLower(c.Name)] = true
+		}
+	}
 	var b strings.Builder
 	b.Grow(len(s))
+	var word []byte
+	prevWord := ""
+	lastChar := byte(0)
+	flushWord := func() {
+		if len(word) > 0 {
+			prevWord = strings.ToUpper(string(word))
+			word = word[:0]
+		}
+	}
 	for i := 0; i < len(s); i++ {
-		switch c := s[i]; c {
-		case '\'', '"':
+		switch c := s[i]; {
+		case c == '\'' || c == '"':
+			flushWord()
 			// Copy quoted literals verbatim; backticks inside them
 			// are string content, not identifier quoting.
 			j, ok := scanQuoted(s, i)
@@ -236,25 +274,65 @@ func (*diff) CanonicalExpr(s string) string {
 			}
 			b.WriteString(s[i:j])
 			i = j - 1
-		case '`':
+			lastChar = c
+		case c == '`':
+			flushWord()
 			j, ok := scanQuoted(s, i)
 			if !ok {
 				return s
 			}
-			// Only unquote plain identifiers. Quoting that carries
-			// meaning (e.g. `a-b`, a single identifier, vs a-b,
-			// subtraction) must be preserved verbatim.
-			if isPlainIdent(s[i+1 : j-1]) {
-				b.WriteString(s[i+1 : j-1])
+			inner := s[i+1 : j-1]
+			if canUnquote(cols, prevWord, lastChar, inner) {
+				b.WriteString(inner)
 			} else {
 				b.WriteString(s[i:j])
 			}
 			i = j - 1
-		default:
+			lastChar = '`'
+		case isWordByte(c):
+			word = append(word, c)
 			b.WriteByte(c)
+			lastChar = c
+		default:
+			flushWord()
+			b.WriteByte(c)
+			if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+				lastChar = c
+			}
 		}
 	}
 	return b.String()
+}
+
+// canUnquote reports if a backticked token may lose its quoting for
+// comparison purposes: it must be a plain identifier, name a column of
+// the table, and not occupy a keyword slot where the bare token would
+// parse as a keyword instead of the identifier.
+func canUnquote(cols map[string]bool, prevWord string, lastChar byte, inner string) bool {
+	if !isPlainIdent(inner) || !cols[strings.ToLower(inner)] {
+		return false
+	}
+	if lastChar != '(' {
+		return true
+	}
+	switch prevWord {
+	case "TRIM":
+		switch strings.ToUpper(inner) {
+		case "BOTH", "LEADING", "TRAILING":
+			return false
+		}
+	case "EXTRACT":
+		switch strings.ToUpper(inner) {
+		case "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND", "MICROSECOND":
+			return false
+		}
+	}
+	return true
+}
+
+func isWordByte(c byte) bool {
+	return c >= 0x80 || c == '_' || c == '$' ||
+		('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z')
 }
 
 // isPlainIdent reports if s is an identifier that is valid unquoted and
