@@ -717,6 +717,11 @@ func TestDiff_TiDBFunctionalIndexExpr(t *testing.T) {
 	changes, err = drv.TableDiff(mk("abs(`true`)"), mk("abs(true)"))
 	require.NoError(t, err)
 	require.NotEmpty(t, changes)
+	// `CURRENT_DATE` is a quoted column; bare CURRENT_DATE is the
+	// paren-less date function.
+	changes, err = drv.TableDiff(mk("dayofyear(`CURRENT_DATE`)"), mk("dayofyear(CURRENT_DATE)"))
+	require.NoError(t, err)
+	require.NotEmpty(t, changes)
 	// TRIM(`BOTH` FROM name) trims characters of column BOTH;
 	// TRIM(BOTH FROM name) selects the trim direction.
 	changes, err = drv.TableDiff(mk("trim(`BOTH` from name)"), mk("trim(BOTH from name)"))
@@ -755,6 +760,7 @@ func TestDiff_CanonicalExpr(t *testing.T) {
 	col := func(n string) *schema.Column { return schema.NewStringColumn(n, "varchar") }
 	tbl := schema.NewTable("t").AddColumns(
 		col("name"), col("a"), col("b"), col("n"), col("BOTH"), col("day"), col("a-b"),
+		col("CURRENT_DATE"), col("CURRENT_TIMESTAMP"),
 	)
 	for _, tt := range []struct{ in, want string }{
 		{"lower(name)", "lower(name)"},
@@ -789,6 +795,10 @@ func TestDiff_CanonicalExpr(t *testing.T) {
 		{"lower(`name`) -- done", "lower(`name`) -- done"},
 		{"trim(`name` from name)", "trim(`name` from name)"},
 		{"extract(`day` from name)", "extract(`day` from name)"},
+		// Paren-less function names: bare parses as a function call,
+		// quoted names the column, even when such a column exists.
+		{"dayofyear(`CURRENT_DATE`)", "dayofyear(`CURRENT_DATE`)"},
+		{"dayofyear(`CURRENT_TIMESTAMP`)", "dayofyear(`CURRENT_TIMESTAMP`)"},
 		// Any string literal disables canonicalization entirely
 		// (tokenizing it depends on sql_mode), as do comments.
 		{"concat(`a`, '`x`')", "concat(`a`, '`x`')"},

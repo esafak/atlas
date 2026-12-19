@@ -316,19 +316,42 @@ func isSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
 }
 
+// bareNonIdent reports if s, written bare, parses as a literal or a
+// paren-less function call rather than a column reference.
+func bareNonIdent(s string) bool {
+	switch {
+	case strings.EqualFold(s, "true"), strings.EqualFold(s, "false"), strings.EqualFold(s, "null"):
+		return true
+	}
+	switch strings.ToUpper(s) {
+	case "CURRENT_USER", "CURRENT_DATE", "CURRENT_ROLE", "UTC_DATE", "TIDB_CURRENT_TSO",
+		"CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP",
+		"UTC_TIME", "UTC_TIMESTAMP":
+		return true
+	}
+	return false
+}
+
 // isPlainIdent reports if s is an identifier that is valid unquoted and
 // whose bare form still parses as an identifier in an expression:
 // it must start with a letter, '_', '$' or an extended (>= 0x80)
-// character, continue with letters, digits, '_' or '$', and not be a
-// literal keyword (TRUE/FALSE/NULL). Quoted tokens failing this (e.g.
-// `123`, `true`, `a-b`) keep their quotes, so they never canonicalize
-// equal to the different bare token (123, TRUE, a-b).
+// character and continue with letters, digits, '_' or '$'. Tokens
+// excluded outright are those whose bare form parses as something
+// else in expression position: the literals TRUE/FALSE/NULL, and the
+// paren-less function names (TiDB grammar FunctionNameOptionalBraces
+// and FunctionNameDatetimePrecision: CURRENT_USER, CURRENT_DATE,
+// CURRENT_ROLE, UTC_DATE, TIDB_CURRENT_TSO, CURRENT_TIME,
+// CURRENT_TIMESTAMP, LOCALTIME, LOCALTIMESTAMP, UTC_TIME,
+// UTC_TIMESTAMP), which parse as function calls, never column
+// references. Quoted tokens failing this (e.g. `123`, `true`,
+// `CURRENT_DATE`, `a-b`) keep their quotes, so they never
+// canonicalize equal to the different bare token.
 func isPlainIdent(s string) bool {
 	if s == "" {
 		return false
 	}
 	switch {
-	case strings.EqualFold(s, "true"), strings.EqualFold(s, "false"), strings.EqualFold(s, "null"):
+	case bareNonIdent(s):
 		return false
 	}
 	for i := 0; i < len(s); i++ {
