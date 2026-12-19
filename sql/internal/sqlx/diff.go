@@ -107,16 +107,6 @@ type (
 		// a specific change type, or it should avoid suggesting it.
 		SupportChange(schema.Change) bool
 	}
-
-	// ExprCanonicalizer is an optional interface allows DiffDriver to
-	// canonicalize index-part expressions before comparing them. For
-	// example, MySQL/TiDB strip backtick identifier quoting, as inspected
-	// expressions are quoted while desired ones usually are not. The
-	// table is provided so canonicalization can be limited to tokens
-	// known to be identifiers (e.g. columns) of that table.
-	ExprCanonicalizer interface {
-		CanonicalExpr(*schema.Table, string) string
-	}
 )
 
 // RealmDiff implements the schema.Differ for Realm objects and returns a list of changes
@@ -463,18 +453,7 @@ func (d *Diff) partsChange(fromI, toI *schema.Index, renames map[string]string) 
 			}
 		case from[i].X != nil && to[i].X != nil:
 			x1, x2 := from[i].X.(*schema.RawExpr).X, to[i].X.(*schema.RawExpr).X
-			// Compare canonical forms if the driver provides a
-			// canonicalizer, so dialect quoting differences do not
-			// report a change.
-			c1, c2 := x1, x2
-			if ce, ok := d.DiffDriver.(ExprCanonicalizer); ok {
-				t := fromI.Table
-				if t == nil {
-					t = toI.Table
-				}
-				c1, c2 = ce.CanonicalExpr(t, x1), ce.CanonicalExpr(t, x2)
-			}
-			if c1 != c2 && c1 != MayWrap(c2) {
+			if x1 != x2 && x1 != MayWrap(x2) {
 				return schema.ChangeParts
 			}
 		default: // (C1 != nil) != (C2 != nil) || (X1 != nil) != (X2 != nil).
@@ -842,3 +821,4 @@ func BodyDefChanged(from, to string) bool {
 	}
 	return noident(from) != noident(to)
 }
+
