@@ -1,0 +1,16 @@
+sql/mysql/diff.go
+  h_ea91e2db23540f 176-186,191-193,260-266,271-274,277-282
+sql/mysql/diff_test.go
+  h_ea91e2db23540f 712-719,731-737,759-764,775-780
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "28639edbef04a1a82336476e9cb08e7a73804214",
+  "prompts": {},
+  "humans": {
+    "h_ea91e2db23540f": {
+      "author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
