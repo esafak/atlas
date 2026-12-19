@@ -1,0 +1,19 @@
+cmd/atlas/internal/cmdapi/evidence_test.go
+  s_751def98894495::t_0b32913ec3b47d 9-10,70-104
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cab2004d4aefca5c1a86a6a5e1d0ba0a779edae9",
+  "prompts": {},
+  "sessions": {
+    "s_751def98894495": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d74607857ffdsOrFdJGXqaCUsK",
+        "model": "muse-ember-1.1"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
