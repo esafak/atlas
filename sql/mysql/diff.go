@@ -242,7 +242,9 @@ func isTiDBGeneratedExprName(name string) bool {
 // a-b, 123), so quoting is preserved verbatim. When equivalence
 // cannot be established the comparison errs toward reporting a
 // change rather than suppressing a real one. Expressions containing
-// unterminated quotes or comments are returned unchanged.
+// comments (including executable /*! ... */ ones) or unterminated
+// quotes are returned unchanged: canonicalization is restricted to
+// comment-free expressions.
 func (*diff) CanonicalExpr(t *schema.Table, s string) string {
 	if !strings.Contains(s, "`") {
 		return s
@@ -261,6 +263,15 @@ func (*diff) CanonicalExpr(t *schema.Table, s string) string {
 	b.Grow(len(s))
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
+		case c == '/' && i+1 < len(s) && s[i+1] == '*':
+			// Block comments (including executable /*! ... */ ones)
+			// are not insignificant: abandon canonicalization.
+			return s
+		case c == '#':
+			return s
+		case c == '-' && i+1 < len(s) && s[i+1] == '-' &&
+			(i+2 >= len(s) || isSpace(s[i+2])):
+			return s
 		case c == '\'' || c == '"':
 			// Copy quoted literals verbatim; backticks inside them
 			// are string content, not identifier quoting.

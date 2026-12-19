@@ -726,6 +726,18 @@ func TestDiff_TiDBFunctionalIndexExpr(t *testing.T) {
 	changes, err = drv.TableDiff(mk("trim(/* c */ `BOTH` from name)"), mk("trim(/* c */ BOTH from name)"))
 	require.NoError(t, err)
 	require.NotEmpty(t, changes)
+	// A quote inside a comment must not pair with a following string
+	// literal and expose backticks inside it as identifier quoting.
+	changes, err = drv.TableDiff(
+		mk("concat(/* ' */ '(`name`)' /* ' */, name)"),
+		mk("concat(/* ' */ '(name)' /* ' */, name)"),
+	)
+	require.NoError(t, err)
+	require.NotEmpty(t, changes)
+	// Conditional comments contain executable SQL, not whitespace.
+	changes, err = drv.TableDiff(mk("trim(`BOTH` /*! from name */)"), mk("trim(BOTH /*! from name */)"))
+	require.NoError(t, err)
+	require.NotEmpty(t, changes)
 }
 
 func TestDiff_CanonicalExpr(t *testing.T) {
@@ -758,6 +770,13 @@ func TestDiff_CanonicalExpr(t *testing.T) {
 		// (Comments are insignificant and must not defeat this.)
 		{"trim(`BOTH` from name)", "trim(`BOTH` from name)"},
 		{"trim(/* c */ `BOTH` from name)", "trim(/* c */ `BOTH` from name)"},
+		// Any comment (including executable /*! ... */) disables
+		// canonicalization for the whole expression.
+		{"trim(`BOTH` /*! from name */)", "trim(`BOTH` /*! from name */)"},
+		{"concat(/* ' */ '(`name`)' /* ' */, name)", "concat(/* ' */ '(`name`)' /* ' */, name)"},
+		{"lower(`name`) /* done */", "lower(`name`) /* done */"},
+		{"lower(`name`) # done", "lower(`name`) # done"},
+		{"lower(`name`) -- done", "lower(`name`) -- done"},
 		{"trim(`name` from name)", "trim(`name` from name)"},
 		{"extract(`day` from name)", "extract(`day` from name)"},
 		// Backticks inside quoted literals are preserved.
