@@ -13,6 +13,7 @@ import (
 
 	"ariga.io/atlas/sql/internal/sqltest"
 	"ariga.io/atlas/sql/internal/sqlx"
+	"ariga.io/atlas/sql/mysql/internal/mysqlversion"
 	"ariga.io/atlas/sql/schema"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -1051,6 +1052,28 @@ func TestInspectMode_InspectRealm(t *testing.T) {
 		r.Schemas[0].Realm = r
 		return r
 	}(), realm)
+}
+
+// TiDB reports a MySQL-compatible version (8.0.11) that predates
+// functional-index support in MySQL, but supports expression indexes
+// based on its own release version. The inspector must select the
+// EXPRESSION column for such versions, otherwise functional index
+// parts fail with "invalid part for index".
+func TestInspect_IndexQueryTiDBExpr(t *testing.T) {
+	for _, tt := range []struct {
+		version string
+		want    string
+	}{
+		{"8.0.11-TiDB-v8.5.3", indexesExprQuery},
+		{"8.0.11-TiDB-v8.5.3-serverless", indexesExprQuery},
+		{"5.7.25-TiDB-v4.0.0", indexesExprQuery},
+		{"5.7.25-TiDB-v3.0.0", indexesQuery},
+		{"8.0.13", indexesExprQuery},
+		{"8.0.12", indexesQuery},
+	} {
+		i := &inspect{conn: &conn{V: mysqlversion.V(tt.version)}}
+		require.Equal(t, tt.want, i.indexQuery(), "version %q", tt.version)
+	}
 }
 
 type mock struct {

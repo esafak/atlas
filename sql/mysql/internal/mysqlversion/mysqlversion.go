@@ -33,7 +33,41 @@ func (v V) SupportsCheck() bool {
 // SupportsIndexExpr reports if the version supports
 // index expressions (functional key part).
 func (v V) SupportsIndexExpr() bool {
+	// TiDB reports a fixed MySQL-compatible version (e.g. 8.0.11)
+	// regardless of its release version, but has supported functional
+	// indexes since v4.0. Gate on the TiDB release version parsed
+	// from the version string (e.g. "8.0.11-TiDB-v8.5.3-serverless").
+	if v.TiDB() {
+		return v.tidbGTE("4.0")
+	}
 	return !v.Maria() && v.GTE("8.0.13")
+}
+
+// tidbGTE reports if the TiDB release version is >= w.
+func (v V) tidbGTE(w string) bool {
+	ver, ok := v.tidbVersion()
+	if !ok {
+		return false
+	}
+	return semver.Compare("v"+ver, "v"+w) >= 0
+}
+
+// tidbVersion extracts the TiDB release version from a version string
+// such as "8.0.11-TiDB-v8.5.3-serverless".
+func (v V) tidbVersion() (string, bool) {
+	s := string(v)
+	idx := strings.Index(s, "TiDB-")
+	if idx < 0 {
+		return "", false
+	}
+	rest := strings.TrimPrefix(s[idx+len("TiDB-"):], "v")
+	if i := strings.Index(rest, "-"); i >= 0 {
+		rest = rest[:i]
+	}
+	if rest == "" || !semver.IsValid("v"+rest) {
+		return "", false
+	}
+	return rest, true
 }
 
 // SupportsDisplayWidth reports if the version supports getting
