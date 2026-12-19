@@ -915,7 +915,6 @@ func schemaApplyRunE(cmd *cobra.Command, _ []string, flags *schemaApplyFlags) er
 	return schemaApplyRunEWithFanout(cmd, nil, flags, &fanoutFlags{})
 }
 
-
 // fanoutRequested reports whether the caller asked for any fan-out-only
 // behaviour. A single-target cohort is still a cohort: refusing here would make
 // evidence, reports, and risk overrides unavailable to the first tenant of every
@@ -927,6 +926,7 @@ func fanoutRequested(fanout *fanoutFlags) bool {
 	return len(fanout.allowRisk) > 0 ||
 		fanout.report != "" ||
 		fanout.retryReport != "" ||
+		fanout.approvePlanReport != "" ||
 		fanout.evidenceDir != "" ||
 		fanout.releaseImageDigest != "" || fanout.contractDigest != "" || fanout.contractVersion != 0 ||
 		fanout.globalArtifactDigest != "" || fanout.tenantArtifactDigest != "" ||
@@ -936,6 +936,9 @@ func fanoutRequested(fanout *fanoutFlags) bool {
 }
 
 func schemaApplyRunEWithFanout(cmd *cobra.Command, _ []string, flags *schemaApplyFlags, fanout *fanoutFlags) error {
+	if fanout != nil && cmd.Flags().Changed("approve-plan-report") && fanout.approvePlanReport == "" {
+		return errors.New("--approve-plan-report must not be empty")
+	}
 	switch {
 	case flags.edit:
 		return AbortErrorf("%s", unsupportedMessage("schema", "apply --edit"))
@@ -944,6 +947,9 @@ func schemaApplyRunEWithFanout(cmd *cobra.Command, _ []string, flags *schemaAppl
 	case len(flags.include) > 0:
 		return AbortErrorf("%s", unsupportedMessage("schema", "apply --include"))
 	case GlobalFlags.SelectedEnv == "":
+		if fanout != nil && fanout.approvePlanReport != "" {
+			return errors.New("--approve-plan-report requires a named environment via --env")
+		}
 		if fanout != nil && (fanout.evidenceDir != "" || fanout.releaseImageDigest != "" || fanout.contractDigest != "" || fanout.contractDescriptor != "") {
 			return errors.New("evidence flags require a named multi-target environment")
 		}

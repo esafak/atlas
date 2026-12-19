@@ -563,6 +563,181 @@ env "tenants" {
 	}
 }
 
+func TestSchema_ApplyFanoutApprovedPlan(t *testing.T) {
+	setup := func(t *testing.T, p string, desired string) (cfg string, dbs []string) {
+		src := filepath.Join(p, "schema.hcl")
+		cfg = filepath.Join(p, "atlas.hcl")
+		require.NoError(t, os.WriteFile(src, []byte(desired), 0600))
+		require.NoError(t, os.WriteFile(cfg, []byte(`variable "urls" { type = list(string) }
+env "tenants" {
+  for_each = toset(var.urls)
+	url = format("sqlite://file:%s", each.value)
+	dev = format("sqlite://file:%s.dev", each.value)
+  src = "file://`+src+`"
+}`), 0600))
+		return cfg, []string{filepath.Join(p, "tenant-1.db"), filepath.Join(p, "tenant-2.db")}
+	}
+	apply := func(t *testing.T, cfg string, dbs []string, extra ...string) (string, error) {
+		t.Helper()
+		cmd := schemaCmd()
+		cmd.AddCommand(schemaApplyCmd())
+		args := []string{"apply", "--config", "file://" + cfg, "--env", "tenants"}
+		for _, db := range dbs {
+			args = append(args, "--var", "urls="+db)
+		}
+		return runCmd(cmd, append(args, extra...)...)
+	}
+	tableCount := func(t *testing.T, db string) int {
+		t.Helper()
+		conn, err := sql.Open("sqlite3", db)
+		require.NoError(t, err)
+		defer conn.Close()
+		var count int
+		require.NoError(t, conn.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'").Scan(&count))
+		return count
+	}
+
+	t.Run("approved dry-run plan applies without a prompt", func(t *testing.T) {
+		p := t.TempDir()
+		cfg, dbs := setup(t, p, "schema \"main\" {}\ntable \"users\" {\n  schema = schema.main\n  column \"id\" { type = int }\n}")
+		plan := filepath.Join(p, "plan.json")
+		_, err := apply(t, cfg, dbs, "--dry-run", "--report", plan)
+		require.NoError(t, err)
+		applied := filepath.Join(p, "applied.json")
+		_, err = apply(t, cfg, dbs, "--approve-plan-report", plan, "--report", applied)
+		require.NoError(t, err)
+		for _, db := range dbs {
+			require.Equal(t, 1, tableCount(t, db))
+		}
+		b, err := os.ReadFile(applied)
+		require.NoError(t, err)
+		var got fanoutReport
+		require.NoError(t, json.Unmarshal(b, &got))
+		for _, plan := range got.Plans {
+			require.Equal(t, "success", plan.Status)
+		}
+	})
+
+	t.Run("changed desired schema fails hash check before applying", func(t *testing.T) {
+		p := t.TempDir()
+		cfg, dbs := setup(t, p, "schema \"main\" {}\ntable \"users\" {\n  schema = schema.main\n  column \"id\" { type = int }\n}")
+		plan := filepath.Join(p, "plan.json")
+		_, err := apply(t, cfg, dbs[:1], "--dry-run", "--report", plan)
+		require.NoError(t, err)
+		src := filepath.Join(p, "schema.hcl")
+		require.NoError(t, os.WriteFile(src, []byte("schema \"main\" {}\ntable \"users\" {\n  schema = schema.main\n  column \"id\" { type = int }\n  column \"email\" { type = text }\n}"), 0600))
+		_, err = apply(t, cfg, dbs[:1], "--approve-plan-report", plan, "--report", filepath.Join(p, "applied.json"))
+		require.ErrorContains(t, err, "approved plan hash changed")
+		require.Zero(t, tableCount(t, dbs[0]))
+	})
+
+	t.Run("cohort mismatch fails", func(t *testing.T) {
+		p := t.TempDir()
+		cfg, dbs := setup(t, p, "schema \"main\" {}\ntable \"users\" {\n  schema = schema.main\n  column \"id\" { type = int }\n}")
+		plan := filepath.Join(p, "plan.json")
+		_, err := apply(t, cfg, dbs, "--dry-run", "--report", plan)
+		require.NoError(t, err)
+		_, err = apply(t, cfg, dbs[:1], "--approve-plan-report", plan, "--report", filepath.Join(p, "applied.json"))
+		require.ErrorContains(t, err, "approved plan cohort changed")
+	})
+
+	t.Run("approved risky plan applies without allow-risk", func(t *testing.T) {
+		p := t.TempDir()
+		// Desired schema drops the pre-created users table: the plan carries
+		// the destructive risk class, bound by the approved plan hash.
+		cfg, dbs := setup(t, p, "schema \"main\" {}\n")
+		for _, db := range dbs {
+			conn, err := sql.Open("sqlite3", db)
+			require.NoError(t, err)
+			_, err = conn.Exec("CREATE TABLE users (id INTEGER)")
+			require.NoError(t, err)
+			require.NoError(t, conn.Close())
+		}
+		plan := filepath.Join(p, "plan.json")
+		_, err := apply(t, cfg, dbs, "--dry-run", "--report", plan)
+		require.NoError(t, err)
+		b, err := os.ReadFile(plan)
+		require.NoError(t, err)
+		var got fanoutReport
+		require.NoError(t, json.Unmarshal(b, &got))
+		require.NotEmpty(t, got.Plans[0].Risk)
+		_, err = apply(t, cfg, dbs, "--approve-plan-report", plan, "--report", filepath.Join(p, "applied.json"))
+		require.NoError(t, err)
+		for _, db := range dbs {
+			require.Zero(t, tableCount(t, db))
+		}
+	})
+
+	t.Run("single-target approved plan applies via fan-out path", func(t *testing.T) {
+		p := t.TempDir()
+		cfg, dbs := setup(t, p, "schema \"main\" {}\ntable \"users\" {\n  schema = schema.main\n  column \"id\" { type = int }\n}")
+		plan := filepath.Join(p, "plan.json")
+		_, err := apply(t, cfg, dbs[:1], "--dry-run", "--report", plan)
+		require.NoError(t, err)
+		applied := filepath.Join(p, "applied.json")
+		_, err = apply(t, cfg, dbs[:1], "--approve-plan-report", plan, "--report", applied)
+		require.NoError(t, err)
+		require.Equal(t, 1, tableCount(t, dbs[0]))
+		b, err := os.ReadFile(applied)
+		require.NoError(t, err)
+		var got fanoutReport
+		require.NoError(t, json.Unmarshal(b, &got))
+		require.NotEmpty(t, got.ApprovedPlanRunID)
+		require.NotEmpty(t, got.ApprovedPlanReportSHA)
+		require.Empty(t, got.RetryOf)
+	})
+
+	t.Run("forbidden combinations are rejected", func(t *testing.T) {
+		p := t.TempDir()
+		cfg, dbs := setup(t, p, "schema \"main\" {}\ntable \"users\" {\n  schema = schema.main\n  column \"id\" { type = int }\n}")
+		plan := filepath.Join(p, "plan.json")
+		_, err := apply(t, cfg, dbs[:1], "--dry-run", "--report", plan)
+		require.NoError(t, err)
+		_, err = apply(t, cfg, dbs[:1], "--approve-plan-report", plan, "--auto-approve", "--report", filepath.Join(p, "a.json"))
+		require.ErrorContains(t, err, "cannot be combined with --auto-approve")
+		_, err = apply(t, cfg, dbs[:1], "--approve-plan-report", plan)
+		require.ErrorContains(t, err, "requires --report")
+		_, err = apply(t, cfg, dbs[:1], "--approve-plan-report", plan, "--report", plan)
+		require.ErrorContains(t, err, "must differ")
+	})
+}
+
+func TestSchema_ApplyApprovePlanReportRequiresEnv(t *testing.T) {
+	p := t.TempDir()
+	dbPath := filepath.Join(p, "test.db")
+	desired := openSQLite(t, "create table users (id int);")
+	plan := filepath.Join(p, "plan.json")
+
+	cmd := schemaCmd()
+	cmd.AddCommand(schemaApplyCmd())
+	_, err := runCmd(cmd, "apply", "-u", "sqlite://file:"+dbPath, "--to", desired, "--auto-approve", "--approve-plan-report", plan, "--report", filepath.Join(p, "out.json"))
+	require.ErrorContains(t, err, "--approve-plan-report requires a named environment via --env")
+	conn, err := sql.Open("sqlite3", dbPath)
+	require.NoError(t, err)
+	defer conn.Close()
+	var count int
+	require.NoError(t, conn.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'").Scan(&count))
+	require.Zero(t, count)
+
+	cmd = schemaCmd()
+	cmd.AddCommand(schemaApplyCmd())
+	_, err = runCmd(cmd, "apply", "-u", "sqlite://file:"+dbPath, "--to", desired, "--approve-plan-report", plan, "--report", filepath.Join(p, "out.json"))
+	require.ErrorContains(t, err, "--approve-plan-report requires a named environment via --env")
+
+	// Explicitly empty value is rejected even with a named environment.
+	src := filepath.Join(p, "schema.hcl")
+	cfg := filepath.Join(p, "atlas.hcl")
+	require.NoError(t, os.WriteFile(src, []byte("schema \"main\" {}\ntable \"users\" {\n  schema = schema.main\n  column \"id\" { type = int }\n}"), 0600))
+	require.NoError(t, os.WriteFile(cfg, []byte(`env "tenants" {
+	url = format("sqlite://file:%s", "`+dbPath+`")
+	src = "file://`+src+`"
+}`), 0600))
+	cmd = schemaCmd()
+	cmd.AddCommand(schemaApplyCmd())
+	_, err = runCmd(cmd, "apply", "--config", "file://"+cfg, "--env", "tenants", "--approve-plan-report=", "--report", filepath.Join(p, "out.json"))
+	require.ErrorContains(t, err, "--approve-plan-report must not be empty")
+}
+
 func TestFanoutRiskClasses(t *testing.T) {
 	tests := []struct {
 		sql   string
