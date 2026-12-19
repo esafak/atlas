@@ -33,7 +33,45 @@ func (v V) SupportsCheck() bool {
 // SupportsIndexExpr reports if the version supports
 // index expressions (functional key part).
 func (v V) SupportsIndexExpr() bool {
+	// TiDB reports a fixed MySQL-compatible version (e.g. 8.0.11)
+	// regardless of its release version. STATISTICS.EXPRESSION exists
+	// in TiDB since v4.0.0, independently of the expression-index
+	// creation setting (experimental.allow-expression-index, made the
+	// default in v5.2). Gate on the TiDB release version parsed from
+	// the version string (e.g. "8.0.11-TiDB-v8.5.3-serverless").
+	if v.TiDB() {
+		return v.tidbGTE("4.0")
+	}
 	return !v.Maria() && v.GTE("8.0.13")
+}
+
+// tidbGTE reports if the TiDB release version is >= w.
+func (v V) tidbGTE(w string) bool {
+	ver, ok := v.tidbVersion()
+	if !ok {
+		return false
+	}
+	return semver.Compare("v"+ver, "v"+w) >= 0
+}
+
+// tidbVersion extracts the TiDB release version from a version string
+// such as "8.0.11-TiDB-v8.5.3-serverless". The full suffix is kept
+// (including prerelease/build parts) so semver ordering applies:
+// prereleases of the threshold release (e.g. v4.0.0-beta, whose
+// STATISTICS schema lacks EXPRESSION) sort before it and do not
+// satisfy tidbGTE, while release suffixes well above the threshold
+// (e.g. -serverless) are unaffected.
+func (v V) tidbVersion() (string, bool) {
+	s := string(v)
+	idx := strings.Index(s, "TiDB-")
+	if idx < 0 {
+		return "", false
+	}
+	rest := strings.TrimPrefix(s[idx+len("TiDB-"):], "v")
+	if rest == "" || !semver.IsValid("v"+rest) {
+		return "", false
+	}
+	return rest, true
 }
 
 // SupportsDisplayWidth reports if the version supports getting

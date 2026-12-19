@@ -172,10 +172,29 @@ func (d *diff) IsGeneratedIndexName(_ *schema.Table, idx *schema.Index) bool {
 	// Auto-generated index names for functional/expression indexes. See.
 	// mysql-server/sql/sql_table.cc#add_functional_index_to_create_list
 	const f = "functional_index"
-	switch {
-	case d.SupportsIndexExpr() && idx.Name == f:
+	// TiDB auto-generates "expression_index" (and numbered suffixes)
+	// for unnamed indexes when any key part is an expression, unlike
+	// MySQL's "functional_index". Suffixes are plain decimal (i>=2).
+	tidbExpr := false
+	if d.TiDB() && d.SupportsIndexExpr() {
+		for _, p := range idx.Parts {
+			if p.X != nil {
+				tidbExpr = true
+				break
+			}
+		}
+	}
+	// Only a valid TiDB expression-index name short-circuits here.
+	// Otherwise (e.g. suffix "_02"), fall through to the column-name
+	// rule below: an unnamed mixed index whose leading column is
+	// literally named "expression_index_02" gets that name from TiDB.
+	if tidbExpr && isTiDBGeneratedExprName(idx.Name) {
 		return true
-	case d.SupportsIndexExpr() && strings.HasPrefix(idx.Name+"_", f):
+	}
+	switch {
+	case !d.TiDB() && d.SupportsIndexExpr() && idx.Name == f:
+		return true
+	case !d.TiDB() && d.SupportsIndexExpr() && strings.HasPrefix(idx.Name+"_", f):
 		i, err := strconv.ParseInt(strings.TrimLeft(idx.Name, idx.Name+"_"), 10, 64)
 		return err == nil && i > 1
 	case len(idx.Parts) == 0 || idx.Parts[0].C == nil:
@@ -193,6 +212,22 @@ func (d *diff) IsGeneratedIndexName(_ *schema.Table, idx *schema.Index) bool {
 	default:
 		return false
 	}
+}
+
+// isTiDBGeneratedExprName reports if name is a name TiDB auto-generates
+// for unnamed expression indexes: "expression_index" or that prefix with
+// a canonical decimal suffix >= 2 (TiDB formats suffixes with %d).
+func isTiDBGeneratedExprName(name string) bool {
+	const prefix = "expression_index"
+	if name == prefix {
+		return true
+	}
+	if !strings.HasPrefix(name, prefix+"_") {
+		return false
+	}
+	suffix := strings.TrimPrefix(name, prefix+"_")
+	i, err := strconv.ParseInt(suffix, 10, 64)
+	return err == nil && i > 1 && strconv.FormatInt(i, 10) == suffix
 }
 
 // IndexAttrChanged reports if the index attributes were changed.
@@ -732,4 +767,3 @@ func (d *diff) defaultCharset(attrs *[]schema.Attr) error {
 	}
 	return nil
 }
-

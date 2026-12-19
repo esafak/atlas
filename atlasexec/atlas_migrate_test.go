@@ -39,6 +39,11 @@ func TestMigrate_Status(t *testing.T) {
 		wantErr     bool
 	}{
 		{
+			// Name matters: sqlitedb uses t.TempDir(), whose path embeds
+			// the subtest name. The auto-generated name for an unnamed
+			// case is "#00", and a "#" in the sqlite file path is
+			// rejected by the Atlas binary's sqlite URL parser.
+			name: "status",
 			args: args{
 				ctx: context.Background(),
 				data: &atlasexec.MigrateStatusParams{
@@ -848,7 +853,7 @@ func TestMigrateRebase(t *testing.T) {
 	td := t.TempDir()
 	require.NoError(t, os.Mkdir(fmt.Sprintf("%s/migrations", td), 0777))
 	// create initial migrations dir state
-	require.NoError(t, os.WriteFile(fmt.Sprintf("%s/migrations/2024030709.sql", td), []byte(`create table t (c int not null)`), 0666)) //nolint:gosec
+	require.NoError(t, os.WriteFile(fmt.Sprintf("%s/migrations/2024030709.sql", td), []byte(`create table t (c int not null)`), 0666))                //nolint:gosec
 	require.NoError(t, os.WriteFile(fmt.Sprintf("%s/migrations/2024030711.sql", td), []byte("alter table `t` add column `c3` text not null;"), 0666)) //nolint:gosec
 	c, err := atlasexec.NewClient(td, "atlas")
 	require.NoError(t, err)

@@ -9,6 +9,7 @@ package mysql
 import (
 	"testing"
 
+	"ariga.io/atlas/sql/mysql/internal/mysqlversion"
 	"ariga.io/atlas/sql/schema"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -675,6 +676,55 @@ func TestDiff_SchemaDiff(t *testing.T) {
 		&schema.DropTable{T: from.Tables[1]},
 		&schema.AddTable{T: to.Tables[1]},
 	}, changes)
+}
+
+func TestDiff_TiDBGeneratedIndexName(t *testing.T) {
+	exprIdx := func(name string) *schema.Index {
+		return schema.NewIndex(name).
+			AddParts(schema.NewExprPart(&schema.RawExpr{X: "lower(name)"}))
+	}
+	colIdx := func(name string) *schema.Index {
+		return schema.NewIndex(name).
+			AddParts(schema.NewColumnPart(schema.NewStringColumn("name", "varchar")))
+	}
+	mixedIdx := func(name string) *schema.Index {
+		return schema.NewIndex(name).AddParts(
+			schema.NewColumnPart(schema.NewStringColumn("name", "varchar")),
+			schema.NewExprPart(&schema.RawExpr{X: "lower(name)"}),
+		)
+	}
+	for _, tt := range []struct {
+		version string
+		idx     *schema.Index
+		want    bool
+	}{
+		// TiDB generates "expression_index", not MySQL's "functional_index".
+		{"8.0.11-TiDB-v8.5.3", exprIdx("expression_index"), true},
+		{"8.0.11-TiDB-v8.5.3-serverless", exprIdx("expression_index_2"), true},
+		{"8.0.11-TiDB-v8.5.3", exprIdx("functional_index"), false},
+		{"8.0.11-TiDB-v8.5.3", colIdx("expression_index"), false},
+		// Any expression part (not only the first) triggers TiDB naming.
+		{"8.0.11-TiDB-v8.5.3", mixedIdx("expression_index"), true},
+		{"8.0.11-TiDB-v8.5.3", mixedIdx("expression_index_3"), true},
+		// Non-canonical suffixes are not generated expression names.
+		{"8.0.11-TiDB-v8.5.3", exprIdx("expression_index_02"), false},
+		{"8.0.11-TiDB-v8.5.3", exprIdx("expression_index_+2"), false},
+		// ...but fall through to the column-name rule: an unnamed mixed
+		// index whose leading column is literally expression_index_02
+		// is named after that column by TiDB (ALTER TABLE ADD INDEX).
+		{"8.0.11-TiDB-v8.5.3", mixedIdx("expression_index_02"), false},
+		{"8.0.11-TiDB-v8.5.3", schema.NewIndex("expression_index_02").AddParts(
+			schema.NewColumnPart(schema.NewStringColumn("expression_index_02", "varchar")),
+			schema.NewExprPart(&schema.RawExpr{X: "lower(name)"}),
+		), true},
+		{"5.7.25-TiDB-v3.0.0", exprIdx("expression_index"), false},
+		// MySQL keeps its own heuristic.
+		{"8.0.13", exprIdx("functional_index"), true},
+		{"8.0.12", exprIdx("functional_index"), false},
+	} {
+		d := &diff{conn: &conn{V: mysqlversion.V(tt.version)}}
+		require.Equal(t, tt.want, d.IsGeneratedIndexName(nil, tt.idx), "version %q idx %q", tt.version, tt.idx.Name)
+	}
 }
 
 func TestDiff_LowerCaseMode(t *testing.T) {
