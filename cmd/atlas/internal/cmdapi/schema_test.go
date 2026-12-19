@@ -702,6 +702,42 @@ env "tenants" {
 	})
 }
 
+func TestSchema_ApplyApprovePlanReportRequiresEnv(t *testing.T) {
+	p := t.TempDir()
+	dbPath := filepath.Join(p, "test.db")
+	desired := openSQLite(t, "create table users (id int);")
+	plan := filepath.Join(p, "plan.json")
+
+	cmd := schemaCmd()
+	cmd.AddCommand(schemaApplyCmd())
+	_, err := runCmd(cmd, "apply", "-u", "sqlite://file:"+dbPath, "--to", desired, "--auto-approve", "--approve-plan-report", plan, "--report", filepath.Join(p, "out.json"))
+	require.ErrorContains(t, err, "--approve-plan-report requires a named environment via --env")
+	conn, err := sql.Open("sqlite3", dbPath)
+	require.NoError(t, err)
+	defer conn.Close()
+	var count int
+	require.NoError(t, conn.QueryRow("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'").Scan(&count))
+	require.Zero(t, count)
+
+	cmd = schemaCmd()
+	cmd.AddCommand(schemaApplyCmd())
+	_, err = runCmd(cmd, "apply", "-u", "sqlite://file:"+dbPath, "--to", desired, "--approve-plan-report", plan, "--report", filepath.Join(p, "out.json"))
+	require.ErrorContains(t, err, "--approve-plan-report requires a named environment via --env")
+
+	// Explicitly empty value is rejected even with a named environment.
+	src := filepath.Join(p, "schema.hcl")
+	cfg := filepath.Join(p, "atlas.hcl")
+	require.NoError(t, os.WriteFile(src, []byte("schema \"main\" {}\ntable \"users\" {\n  schema = schema.main\n  column \"id\" { type = int }\n}"), 0600))
+	require.NoError(t, os.WriteFile(cfg, []byte(`env "tenants" {
+	url = format("sqlite://file:%s", "`+dbPath+`")
+	src = "file://`+src+`"
+}`), 0600))
+	cmd = schemaCmd()
+	cmd.AddCommand(schemaApplyCmd())
+	_, err = runCmd(cmd, "apply", "--config", "file://"+cfg, "--env", "tenants", "--approve-plan-report=", "--report", filepath.Join(p, "out.json"))
+	require.ErrorContains(t, err, "--approve-plan-report must not be empty")
+}
+
 func TestFanoutRiskClasses(t *testing.T) {
 	tests := []struct {
 		sql   string
