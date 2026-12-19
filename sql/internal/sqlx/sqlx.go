@@ -601,59 +601,6 @@ func DefaultValue(c *schema.Column) (string, bool) {
 	}
 }
 
-// UnquoteExpr removes MySQL/TiDB backtick identifier quoting from an
-// expression, e.g. "lower(`name`)" becomes "lower(name)". Used only for
-// comparing expressions, where TiDB-inspected expressions are backticked
-// while desired schemas usually are not. Backticks inside single-quoted
-// string literals are preserved.
-func UnquoteExpr(s string) string {
-	if !strings.Contains(s, "`") {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	inStr := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if inStr {
-			b.WriteByte(c)
-			switch {
-			case c == '\\' && i+1 < len(s):
-				i++
-				b.WriteByte(s[i])
-			case c == '\'':
-				if i+1 < len(s) && s[i+1] == '\'' {
-					i++
-					b.WriteByte(s[i])
-				} else {
-					inStr = false
-				}
-			}
-			continue
-		}
-		switch c {
-		case '\'':
-			inStr = true
-			b.WriteByte(c)
-		case '`':
-			for i++; i < len(s); i++ {
-				if s[i] == '`' {
-					if i+1 < len(s) && s[i+1] == '`' {
-						b.WriteByte('`')
-						i++
-						continue
-					}
-					break
-				}
-				b.WriteByte(s[i])
-			}
-		default:
-			b.WriteByte(c)
-		}
-	}
-	return b.String()
-}
-
 // MayWrap ensures the given string is wrapped with parentheses.
 // Used by the different drivers to turn strings valid expressions.
 func MayWrap(s string) string {

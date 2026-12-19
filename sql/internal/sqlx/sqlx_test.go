@@ -155,21 +155,6 @@ func TestMayWrap(t *testing.T) {
 	}
 }
 
-func TestUnquoteExpr(t *testing.T) {
-	tests := []struct{ in, want string }{
-		{"lower(name)", "lower(name)"},
-		{"lower(`name`)", "lower(name)"},
-		{"(`a` + `b`)", "(a + b)"},
-		{"lower(`we``ird`)", "lower(we`ird)"},
-		// Backticks inside string literals are preserved.
-		{"concat(`a`, '`x`')", "concat(a, '`x`')"},
-		{"x", "x"},
-	}
-	for _, tt := range tests {
-		require.Equal(t, tt.want, UnquoteExpr(tt.in), "input %q", tt.in)
-	}
-}
-
 func TestExprLastIndex(t *testing.T) {
 	tests := []struct {
 		input   string

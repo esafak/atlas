@@ -185,7 +185,7 @@ func (v V) Maria() bool {
 
 // TiDB reports if the MySQL version is TiDB.
 func (v V) TiDB() bool {
-	return strings.Contains(string(v), "TiDB")
+	return strings.Index(string(v), "TiDB") > 0
 }
 
 // Compare returns an integer comparing two versions according to

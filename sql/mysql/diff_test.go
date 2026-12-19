@@ -706,6 +706,25 @@ func TestDiff_TiDBFunctionalIndexExpr(t *testing.T) {
 	require.NotEmpty(t, changes)
 }
 
+func TestDiff_CanonicalExpr(t *testing.T) {
+	d := &diff{}
+	for _, tt := range []struct{ in, want string }{
+		{"lower(name)", "lower(name)"},
+		{"lower(`name`)", "lower(name)"},
+		{"(`a` + `b`)", "(a + b)"},
+		{"lower(`we``ird`)", "lower(we`ird)"},
+		// Backticks inside quoted literals are preserved.
+		{"concat(`a`, '`x`')", "concat(a, '`x`')"},
+		{"concat(name, \"`x`\")", "concat(name, \"`x`\")"},
+		{"concat(name, 'a''`b`')", "concat(name, 'a''`b`')"},
+		// Unterminated quoting is not canonicalized.
+		{"lower(`name)", "lower(`name)"},
+		{"lower('name)", "lower('name)"},
+	} {
+		require.Equal(t, tt.want, d.CanonicalExpr(tt.in), "input %q", tt.in)
+	}
+}
+
 func TestDiff_TiDBGeneratedIndexName(t *testing.T) {
 	idx := schema.NewIndex("functional_index").
 		AddParts(schema.NewExprPart(&schema.RawExpr{X: "lower(name)"}))

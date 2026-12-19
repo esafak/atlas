@@ -107,6 +107,14 @@ type (
 		// a specific change type, or it should avoid suggesting it.
 		SupportChange(schema.Change) bool
 	}
+
+	// ExprCanonicalizer is an optional interface allows DiffDriver to
+	// canonicalize index-part expressions before comparing them. For
+	// example, MySQL/TiDB strip backtick identifier quoting, as inspected
+	// expressions are quoted while desired ones usually are not.
+	ExprCanonicalizer interface {
+		CanonicalExpr(string) string
+	}
 )
 
 // RealmDiff implements the schema.Differ for Realm objects and returns a list of changes
@@ -453,10 +461,13 @@ func (d *Diff) partsChange(fromI, toI *schema.Index, renames map[string]string) 
 			}
 		case from[i].X != nil && to[i].X != nil:
 			x1, x2 := from[i].X.(*schema.RawExpr).X, to[i].X.(*schema.RawExpr).X
-			// Compare canonical forms so identifier quoting differences
-			// (e.g. TiDB-inspected "lower(`name`)" vs desired
-			// "lower(name)") do not report a change.
-			c1, c2 := UnquoteExpr(x1), UnquoteExpr(x2)
+			// Compare canonical forms if the driver provides a
+			// canonicalizer, so dialect quoting differences do not
+			// report a change.
+			c1, c2 := x1, x2
+			if ce, ok := d.DiffDriver.(ExprCanonicalizer); ok {
+				c1, c2 = ce.CanonicalExpr(x1), ce.CanonicalExpr(x2)
+			}
 			if c1 != c2 && c1 != MayWrap(c2) {
 				return schema.ChangeParts
 			}

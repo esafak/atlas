@@ -195,6 +195,63 @@ func (d *diff) IsGeneratedIndexName(_ *schema.Table, idx *schema.Index) bool {
 	}
 }
 
+// CanonicalExpr implements sqlx.ExprCanonicalizer. It removes backtick
+// identifier quoting from an index-part expression, because TiDB inspects
+// expressions backticked (e.g. "lower(`name`)") while desired schemas
+// usually omit the quoting ("lower(name)"). Expressions containing
+// unterminated quotes are returned unchanged.
+func (*diff) CanonicalExpr(s string) string {
+	if !strings.Contains(s, "`") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '\'', '"':
+			// Copy quoted literals verbatim; backticks inside them
+			// are string content, not identifier quoting.
+			j, ok := scanQuoted(s, i)
+			if !ok {
+				return s
+			}
+			b.WriteString(s[i:j])
+			i = j - 1
+		case '`':
+			j, ok := scanQuoted(s, i)
+			if !ok {
+				return s
+			}
+			b.WriteString(strings.ReplaceAll(s[i+1:j-1], "``", "`"))
+			i = j - 1
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// scanQuoted returns the index just past the closing quote of the quoted
+// string or identifier starting at s[i] (', " or `), handling backslash
+// escapes and doubled-quote escapes. It reports false for unterminated
+// quoting.
+func scanQuoted(s string, i int) (int, bool) {
+	q := s[i]
+	for j := i + 1; j < len(s); j++ {
+		switch {
+		case s[j] == '\\' && q != '`':
+			j++
+		case s[j] == q:
+			if j+1 < len(s) && s[j+1] == q {
+				j++
+				continue
+			}
+			return j + 1, true
+		}
+	}
+	return 0, false
+}
+
 // IndexAttrChanged reports if the index attributes were changed.
 func (*diff) IndexAttrChanged(from, to []schema.Attr) bool {
 	if indexType(from).T != indexType(to).T {
@@ -732,4 +789,3 @@ func (d *diff) defaultCharset(attrs *[]schema.Attr) error {
 	}
 	return nil
 }
-
