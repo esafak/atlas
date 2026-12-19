@@ -1,0 +1,18 @@
+cmd/atlas/internal/cmdapi/evidence.go
+  h_ea91e2db23540f 183-185,252-256,386
+cmd/atlas/internal/cmdapi/evidence_test.go
+  h_ea91e2db23540f 46-67
+cmd/atlas/internal/cmdapi/schema_fanout.go
+  h_ea91e2db23540f 42,107
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c50876d4e4a22cd8e23151a57df4afc7ca2ded50",
+  "prompts": {},
+  "humans": {
+    "h_ea91e2db23540f": {
+      "author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
