@@ -1,0 +1,21 @@
+sql/mysql/diff_test.go
+  s_170b399854a830::t_be5b94746319fd 720-724,763,798-801
+sql/mysql/diff.go
+  s_170b399854a830::t_3cf3f0ac1704b2 319-334,338-348,354
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "642819475fc27e2152658ea3bcf4c48c4f424638",
+  "prompts": {},
+  "sessions": {
+    "s_170b399854a830": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d7411ddf6ffd5GZhNkfEhhb1TQ",
+        "model": "muse-ember-1.1"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
