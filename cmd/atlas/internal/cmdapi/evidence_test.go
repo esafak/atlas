@@ -6,6 +6,8 @@ package cmdapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -41,6 +43,63 @@ func TestEvidenceIsRedactedAndWriteOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, e.Identity, got.Identity)
 	require.FileExists(t, path+".retention")
+}
+
+func TestEvidenceEnvironmentProductionAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	f := evidenceFlagsForTest(dir)
+	report := fanoutReport{Version: "atlas.schema.apply.fanout/v1", Cohort: "cohort-prod"}
+	// Default stays canary for existing callers.
+	e, err := evidenceFromFanout(f, report, []fanoutPlan{{Target: "target-abcdef123456", Status: "success"}})
+	require.NoError(t, err)
+	require.Equal(t, "canary", e.Identity.Environment)
+	require.NoError(t, validateEvidence(e))
+	// Production identity validates too.
+	f.evidenceEnvironment = "production"
+	e, err = evidenceFromFanout(f, report, []fanoutPlan{{Target: "target-abcdef123456", Status: "success"}})
+	require.NoError(t, err)
+	require.Equal(t, "production", e.Identity.Environment)
+	require.NoError(t, validateEvidence(e))
+	// Unknown environments are rejected at input validation and evidence validation.
+	f.evidenceEnvironment = "qa"
+	require.ErrorContains(t, validateEvidenceInputs(f), "--evidence-environment must be canary or production")
+	e.Identity.Environment = "qa"
+	require.Error(t, validateEvidence(e))
+}
+
+func TestEvidencePublishProductionEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	descriptor := filepath.Join(dir, "contract.json")
+	require.NoError(t, os.WriteFile(descriptor, []byte(`{"contract_version":1}`), 0600))
+	digest := sha256.Sum256([]byte(`{"contract_version":1}`))
+	reportPath := filepath.Join(dir, "report.json")
+	report := fanoutReport{Version: "atlas.schema.apply.fanout/v1", Cohort: "cohort-prod", RunID: "completed-run-1", Plans: []fanoutPlan{{Target: "target-abcdef123456", Status: "success"}}}
+	b, err := json.Marshal(report)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(reportPath, b, 0600))
+	cmd := schemaCmd()
+	cmd.AddCommand(schemaEvidenceCmd())
+	s, err := runCmd(cmd, "evidence", "publish",
+		"--report", reportPath,
+		"--evidence-dir", filepath.Join(dir, "store"),
+		"--evidence-environment", "production",
+		"--release-image-digest", "sha256:"+strings.Repeat("1", 64),
+		"--contract-digest", "sha256:"+hex.EncodeToString(digest[:]),
+		"--contract-version", "1",
+		"--contract-descriptor", descriptor,
+		"--global-artifact-digest", strings.Repeat("3", 64),
+		"--tenant-artifact-digest", strings.Repeat("4", 64),
+		"--normalized-schema-identity", "normalized-v1",
+		"--current-schema-identity", "normalized-v1",
+		"--atlas-generation", "7",
+		"--observed-generation", "7",
+	)
+	require.NoError(t, err)
+	eb, err := os.ReadFile(strings.TrimSpace(s))
+	require.NoError(t, err)
+	var e AtlasEvidence
+	require.NoError(t, json.Unmarshal(eb, &e))
+	require.Equal(t, "production", e.Identity.Environment)
 }
 
 func TestEvidenceFailedStatesNeverClaimSuccess(t *testing.T) {

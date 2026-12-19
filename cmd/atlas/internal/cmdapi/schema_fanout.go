@@ -39,6 +39,7 @@ type fanoutFlags struct {
 	retryReport              string
 	approvePlanReport        string
 	evidenceDir              string
+	evidenceEnvironment      string
 	releaseImageDigest       string
 	contractDigest           string
 	contractVersion          int
@@ -103,6 +104,7 @@ func addFanoutFlags(cmd *cobra.Command, f *fanoutFlags) {
 	cmd.Flags().StringVar(&f.retryReport, "retry-report", "", "retry only targets recorded in a previous fan-out report")
 	cmd.Flags().StringVar(&f.approvePlanReport, "approve-plan-report", "", "non-interactive apply only if the recomputed plan exactly matches this approved dry-run report (per-target plan hashes and cohort); the caller must verify the report SHA-256 against the externally approved digest before invoking")
 	cmd.Flags().StringVar(&f.evidenceDir, "evidence-dir", "", "publish redacted readiness evidence to this local immutable store")
+	cmd.Flags().StringVar(&f.evidenceEnvironment, "evidence-environment", "", "evidence environment identity: canary (default) or production")
 	cmd.Flags().StringVar(&f.releaseImageDigest, "release-image-digest", "", "immutable release image digest (required with --evidence-dir)")
 	cmd.Flags().StringVar(&f.contractDigest, "contract-digest", "", "schema contract digest (required with --evidence-dir)")
 	cmd.Flags().IntVar(&f.contractVersion, "contract-version", 0, "schema contract version (required with --evidence-dir)")
