@@ -55,7 +55,12 @@ func (v V) tidbGTE(w string) bool {
 }
 
 // tidbVersion extracts the TiDB release version from a version string
-// such as "8.0.11-TiDB-v8.5.3-serverless".
+// such as "8.0.11-TiDB-v8.5.3-serverless". The full suffix is kept
+// (including prerelease/build parts) so semver ordering applies:
+// prereleases of the threshold release (e.g. v4.0.0-beta, whose
+// STATISTICS schema lacks EXPRESSION) sort before it and do not
+// satisfy tidbGTE, while release suffixes well above the threshold
+// (e.g. -serverless) are unaffected.
 func (v V) tidbVersion() (string, bool) {
 	s := string(v)
 	idx := strings.Index(s, "TiDB-")
@@ -63,9 +68,6 @@ func (v V) tidbVersion() (string, bool) {
 		return "", false
 	}
 	rest := strings.TrimPrefix(s[idx+len("TiDB-"):], "v")
-	if i := strings.Index(rest, "-"); i >= 0 {
-		rest = rest[:i]
-	}
 	if rest == "" || !semver.IsValid("v"+rest) {
 		return "", false
 	}

@@ -1067,6 +1067,7 @@ func TestInspect_IndexQueryTiDBExpr(t *testing.T) {
 		{"8.0.11-TiDB-v8.5.3", indexesExprQuery},
 		{"8.0.11-TiDB-v8.5.3-serverless", indexesExprQuery},
 		{"5.7.25-TiDB-v4.0.0", indexesExprQuery},
+		{"8.0.11-TiDB-v4.0.0-beta", indexesQuery},
 		{"5.7.25-TiDB-v3.0.0", indexesQuery},
 		{"8.0.13", indexesExprQuery},
 		{"8.0.12", indexesQuery},

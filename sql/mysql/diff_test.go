@@ -678,10 +678,6 @@ func TestDiff_SchemaDiff(t *testing.T) {
 	}, changes)
 }
 
-// TiDB inspects functional index expressions with backtick quoting
-// (e.g. "lower(`name`)") while desired schemas usually omit it
-// ("lower(name)"). The differ must treat them as equal, otherwise
-// every apply re-creates the index.
 func TestDiff_TiDBGeneratedIndexName(t *testing.T) {
 	exprIdx := func(name string) *schema.Index {
 		return schema.NewIndex(name).

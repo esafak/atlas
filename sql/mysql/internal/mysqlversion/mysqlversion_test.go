@@ -53,8 +53,13 @@ func TestV_SupportsIndexExpr(t *testing.T) {
 		{"5.7.25-TiDB-v4.0.16", true},
 		{"5.7.25-TiDB-v3.0.0", false},
 		{"8.0.11-TiDB", false},
-		// Prerelease suffixes are truncated: v4.0.0-beta.1 counts as 4.0.0.
-		{"8.0.11-TiDB-v4.0.0-beta.1", true},
+		// Prereleases of v4.0.0 sort before GA and must not enable
+		// the EXPRESSION query (v4.0.0-beta lacks the column).
+		{"8.0.11-TiDB-v4.0.0-beta", false},
+		{"8.0.11-TiDB-v4.0.0-beta.1", false},
+		{"8.0.11-TiDB-v4.0.0-alpha", false},
+		// Well above the threshold, suffixes do not matter.
+		{"8.0.11-TiDB-v8.5.3-beta", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.v, func(t *testing.T) {
