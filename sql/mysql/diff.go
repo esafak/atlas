@@ -172,10 +172,18 @@ func (d *diff) IsGeneratedIndexName(_ *schema.Table, idx *schema.Index) bool {
 	// Auto-generated index names for functional/expression indexes. See.
 	// mysql-server/sql/sql_table.cc#add_functional_index_to_create_list
 	const f = "functional_index"
+	// TiDB auto-generates "expression_index" (and numbered suffixes)
+	// for unnamed expression indexes, unlike MySQL's "functional_index".
+	tidbExpr := d.TiDB() && d.SupportsIndexExpr() && len(idx.Parts) > 0 && idx.Parts[0].X != nil
 	switch {
-	case d.SupportsIndexExpr() && idx.Name == f:
+	case tidbExpr && idx.Name == "expression_index":
 		return true
-	case d.SupportsIndexExpr() && strings.HasPrefix(idx.Name+"_", f):
+	case tidbExpr && strings.HasPrefix(idx.Name, "expression_index_"):
+		i, err := strconv.ParseInt(strings.TrimPrefix(idx.Name, "expression_index_"), 10, 64)
+		return err == nil && i > 1
+	case !d.TiDB() && d.SupportsIndexExpr() && idx.Name == f:
+		return true
+	case !d.TiDB() && d.SupportsIndexExpr() && strings.HasPrefix(idx.Name+"_", f):
 		i, err := strconv.ParseInt(strings.TrimLeft(idx.Name, idx.Name+"_"), 10, 64)
 		return err == nil && i > 1
 	case len(idx.Parts) == 0 || idx.Parts[0].C == nil:
@@ -196,9 +204,10 @@ func (d *diff) IsGeneratedIndexName(_ *schema.Table, idx *schema.Index) bool {
 }
 
 // CanonicalExpr implements sqlx.ExprCanonicalizer. It removes backtick
-// identifier quoting from an index-part expression, because TiDB inspects
-// expressions backticked (e.g. "lower(`name`)") while desired schemas
-// usually omit the quoting ("lower(name)"). Expressions containing
+// quoting from plain identifiers in an index-part expression, because
+// TiDB inspects expressions backticked (e.g. "lower(`name`)") while
+// desired schemas usually omit the quoting ("lower(name)"). Quoting
+// that carries meaning (e.g. `a-b` vs a-b) and expressions containing
 // unterminated quotes are returned unchanged.
 func (*diff) CanonicalExpr(s string) string {
 	if !strings.Contains(s, "`") {
@@ -222,13 +231,37 @@ func (*diff) CanonicalExpr(s string) string {
 			if !ok {
 				return s
 			}
-			b.WriteString(strings.ReplaceAll(s[i+1:j-1], "``", "`"))
+			// Only unquote plain identifiers. Quoting that carries
+			// meaning (e.g. `a-b`, a single identifier, vs a-b,
+			// subtraction) must be preserved verbatim.
+			if isPlainIdent(s[i+1 : j-1]) {
+				b.WriteString(s[i+1 : j-1])
+			} else {
+				b.WriteString(s[i:j])
+			}
 			i = j - 1
 		default:
 			b.WriteByte(c)
 		}
 	}
 	return b.String()
+}
+
+// isPlainIdent reports if s is an identifier that is valid unquoted:
+// ASCII letters, digits, '_' and '$', or extended (>= 0x80) characters.
+func isPlainIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 || c == '_' || c == '$' ||
+			('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // scanQuoted returns the index just past the closing quote of the quoted

@@ -34,9 +34,11 @@ func (v V) SupportsCheck() bool {
 // index expressions (functional key part).
 func (v V) SupportsIndexExpr() bool {
 	// TiDB reports a fixed MySQL-compatible version (e.g. 8.0.11)
-	// regardless of its release version, but has supported functional
-	// indexes since v4.0. Gate on the TiDB release version parsed
-	// from the version string (e.g. "8.0.11-TiDB-v8.5.3-serverless").
+	// regardless of its release version. STATISTICS.EXPRESSION exists
+	// in TiDB since v4.0.0, independently of the expression-index
+	// creation setting (experimental.allow-expression-index, made the
+	// default in v5.2). Gate on the TiDB release version parsed from
+	// the version string (e.g. "8.0.11-TiDB-v8.5.3-serverless").
 	if v.TiDB() {
 		return v.tidbGTE("4.0")
 	}

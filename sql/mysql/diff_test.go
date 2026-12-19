@@ -704,6 +704,11 @@ func TestDiff_TiDBFunctionalIndexExpr(t *testing.T) {
 	changes, err = drv.TableDiff(mk("lower(`name`)"), mk("upper(name)"))
 	require.NoError(t, err)
 	require.NotEmpty(t, changes)
+	// Quoting that carries meaning must not canonicalize away:
+	// `a-b` is one identifier, a-b is subtraction.
+	changes, err = drv.TableDiff(mk("abs(`a-b`)"), mk("abs(a-b)"))
+	require.NoError(t, err)
+	require.NotEmpty(t, changes)
 }
 
 func TestDiff_CanonicalExpr(t *testing.T) {
@@ -712,7 +717,9 @@ func TestDiff_CanonicalExpr(t *testing.T) {
 		{"lower(name)", "lower(name)"},
 		{"lower(`name`)", "lower(name)"},
 		{"(`a` + `b`)", "(a + b)"},
-		{"lower(`we``ird`)", "lower(we`ird)"},
+		// Identifiers needing quoting keep their quotes.
+		{"lower(`we``ird`)", "lower(`we``ird`)"},
+		{"abs(`a-b`)", "abs(`a-b`)"},
 		// Backticks inside quoted literals are preserved.
 		{"concat(`a`, '`x`')", "concat(a, '`x`')"},
 		{"concat(name, \"`x`\")", "concat(name, \"`x`\")"},
@@ -726,20 +733,31 @@ func TestDiff_CanonicalExpr(t *testing.T) {
 }
 
 func TestDiff_TiDBGeneratedIndexName(t *testing.T) {
-	idx := schema.NewIndex("functional_index").
-		AddParts(schema.NewExprPart(&schema.RawExpr{X: "lower(name)"}))
+	exprIdx := func(name string) *schema.Index {
+		return schema.NewIndex(name).
+			AddParts(schema.NewExprPart(&schema.RawExpr{X: "lower(name)"}))
+	}
+	colIdx := func(name string) *schema.Index {
+		return schema.NewIndex(name).
+			AddParts(schema.NewColumnPart(schema.NewStringColumn("name", "varchar")))
+	}
 	for _, tt := range []struct {
 		version string
+		idx     *schema.Index
 		want    bool
 	}{
-		{"8.0.11-TiDB-v8.5.3", true},
-		{"8.0.11-TiDB-v8.5.3-serverless", true},
-		{"5.7.25-TiDB-v3.0.0", false},
-		{"8.0.13", true},
-		{"8.0.12", false},
+		// TiDB generates "expression_index", not MySQL's "functional_index".
+		{"8.0.11-TiDB-v8.5.3", exprIdx("expression_index"), true},
+		{"8.0.11-TiDB-v8.5.3-serverless", exprIdx("expression_index_2"), true},
+		{"8.0.11-TiDB-v8.5.3", exprIdx("functional_index"), false},
+		{"8.0.11-TiDB-v8.5.3", colIdx("expression_index"), false},
+		{"5.7.25-TiDB-v3.0.0", exprIdx("expression_index"), false},
+		// MySQL keeps its own heuristic.
+		{"8.0.13", exprIdx("functional_index"), true},
+		{"8.0.12", exprIdx("functional_index"), false},
 	} {
 		d := &diff{conn: &conn{V: mysqlversion.V(tt.version)}}
-		require.Equal(t, tt.want, d.IsGeneratedIndexName(nil, idx), "version %q", tt.version)
+		require.Equal(t, tt.want, d.IsGeneratedIndexName(nil, tt.idx), "version %q idx %q", tt.version, tt.idx.Name)
 	}
 }
 
