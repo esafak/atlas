@@ -453,7 +453,11 @@ func (d *Diff) partsChange(fromI, toI *schema.Index, renames map[string]string) 
 			}
 		case from[i].X != nil && to[i].X != nil:
 			x1, x2 := from[i].X.(*schema.RawExpr).X, to[i].X.(*schema.RawExpr).X
-			if x1 != x2 && x1 != MayWrap(x2) {
+			// Compare canonical forms so identifier quoting differences
+			// (e.g. TiDB-inspected "lower(`name`)" vs desired
+			// "lower(name)") do not report a change.
+			c1, c2 := UnquoteExpr(x1), UnquoteExpr(x2)
+			if c1 != c2 && c1 != MayWrap(c2) {
 				return schema.ChangeParts
 			}
 		default: // (C1 != nil) != (C2 != nil) || (X1 != nil) != (X2 != nil).
@@ -821,4 +825,3 @@ func BodyDefChanged(from, to string) bool {
 	}
 	return noident(from) != noident(to)
 }
-

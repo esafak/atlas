@@ -9,6 +9,7 @@ package mysql
 import (
 	"testing"
 
+	"ariga.io/atlas/sql/mysql/internal/mysqlversion"
 	"ariga.io/atlas/sql/schema"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -675,6 +676,52 @@ func TestDiff_SchemaDiff(t *testing.T) {
 		&schema.DropTable{T: from.Tables[1]},
 		&schema.AddTable{T: to.Tables[1]},
 	}, changes)
+}
+
+// TiDB inspects functional index expressions with backtick quoting
+// (e.g. "lower(`name`)") while desired schemas usually omit it
+// ("lower(name)"). The differ must treat them as equal, otherwise
+// every apply re-creates the index.
+func TestDiff_TiDBFunctionalIndexExpr(t *testing.T) {
+	db, m, err := sqlmock.New()
+	require.NoError(t, err)
+	mock{m}.version("8.0.11-TiDB-v8.5.3")
+	drv, err := Open(db)
+	require.NoError(t, err)
+	mk := func(expr string) *schema.Table {
+		s := schema.New("public")
+		c := schema.NewStringColumn("name", "varchar", schema.StringSize(255))
+		return schema.NewTable("user_groups").
+			SetSchema(s).
+			AddColumns(c).
+			AddIndexes(schema.NewIndex("idx_user_groups_name_lower").
+				AddParts(schema.NewExprPart(&schema.RawExpr{X: expr})))
+	}
+	changes, err := drv.TableDiff(mk("lower(`name`)"), mk("lower(name)"))
+	require.NoError(t, err)
+	require.Empty(t, changes)
+	// A genuinely different expression must still diff.
+	changes, err = drv.TableDiff(mk("lower(`name`)"), mk("upper(name)"))
+	require.NoError(t, err)
+	require.NotEmpty(t, changes)
+}
+
+func TestDiff_TiDBGeneratedIndexName(t *testing.T) {
+	idx := schema.NewIndex("functional_index").
+		AddParts(schema.NewExprPart(&schema.RawExpr{X: "lower(name)"}))
+	for _, tt := range []struct {
+		version string
+		want    bool
+	}{
+		{"8.0.11-TiDB-v8.5.3", true},
+		{"8.0.11-TiDB-v8.5.3-serverless", true},
+		{"5.7.25-TiDB-v3.0.0", false},
+		{"8.0.13", true},
+		{"8.0.12", false},
+	} {
+		d := &diff{conn: &conn{V: mysqlversion.V(tt.version)}}
+		require.Equal(t, tt.want, d.IsGeneratedIndexName(nil, idx), "version %q", tt.version)
+	}
 }
 
 func TestDiff_LowerCaseMode(t *testing.T) {

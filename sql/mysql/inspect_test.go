@@ -1076,6 +1076,35 @@ func TestInspect_IndexQueryTiDBExpr(t *testing.T) {
 	}
 }
 
+// addIndexes must parse a TiDB functional-index row (STATISTICS
+// EXPRESSION set, COLUMN_NAME NULL) instead of failing with
+// "invalid part for index".
+func TestInspect_TiDBAddIndexesExpr(t *testing.T) {
+	db, m, err := sqlmock.New()
+	require.NoError(t, err)
+	m.ExpectQuery(queryIndexesExpr).
+		WithArgs("public", "user_groups").
+		WillReturnRows(sqltest.Rows(`
++--------------+--------------+-------------+------------+--------------+--------------+---------+--------------+------------+------------------------+
+| TABLE_NAME   | INDEX_NAME   | COLUMN_NAME | NON_UNIQUE | SEQ_IN_INDEX | INDEX_TYPE   | DESC    | COMMENT      | SUB_PART   | EXPRESSION             |
++--------------+--------------+-------------+------------+--------------+--------------+---------+--------------+------------+------------------------+
+| user_groups  | idx_user_groups_name_lower | NULL | 1 | 1 | BTREE | 0 | | NULL | lower(` + "`name`" + `) |
++--------------+--------------+-------------+------------+--------------+--------------+---------+--------------+------------+------------------------+
+`))
+	s := schema.New("public")
+	s.AddTables(
+		schema.NewTable("user_groups").
+			SetSchema(s).
+			AddColumns(schema.NewStringColumn("name", "varchar", schema.StringSize(255))),
+	)
+	i := &inspect{conn: &conn{ExecQuerier: db, V: mysqlversion.V("8.0.11-TiDB-v8.5.3")}}
+	require.NoError(t, i.indexes(context.Background(), s))
+	idx, ok := s.Tables[0].Index("idx_user_groups_name_lower")
+	require.True(t, ok)
+	require.Len(t, idx.Parts, 1)
+	require.Equal(t, "lower(`name`)", idx.Parts[0].X.(*schema.RawExpr).X)
+}
+
 type mock struct {
 	sqlmock.Sqlmock
 }

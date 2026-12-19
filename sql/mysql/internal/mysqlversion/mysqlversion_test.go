@@ -53,6 +53,9 @@ func TestV_SupportsIndexExpr(t *testing.T) {
 		{"5.7.25-TiDB-v4.0.16", true},
 		{"5.7.25-TiDB-v3.0.0", false},
 		{"8.0.11-TiDB", false},
+		{"TiDB-v8.5.3", true},
+		// Prerelease suffixes are truncated: v4.0.0-beta.1 counts as 4.0.0.
+		{"8.0.11-TiDB-v4.0.0-beta.1", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.v, func(t *testing.T) {
