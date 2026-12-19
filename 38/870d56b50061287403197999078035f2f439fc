@@ -1,0 +1,19 @@
+atlasexec/atlas_migrate_test.go
+  s_315cfc938fed82::t_2e0f3717930f8c 42-46,856
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "38870d56b50061287403197999078035f2f439fc",
+  "prompts": {},
+  "sessions": {
+    "s_315cfc938fed82": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d73d91ceaffdiu6l3NsJTuPQvZ",
+        "model": "muse-ember-1.1"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
