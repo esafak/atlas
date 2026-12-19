@@ -143,6 +143,7 @@ func schemaEvidenceCmd() *cobra.Command {
 	})}
 	publish.Flags().StringVar(&f.report, "report", "", "completed fan-out report")
 	publish.Flags().StringVar(&f.evidenceDir, "evidence-dir", "", "evidence store directory")
+	publish.Flags().StringVar(&f.evidenceEnvironment, "evidence-environment", "", "evidence environment identity: canary (default) or production")
 	publish.Flags().StringVar(&f.releaseImageDigest, "release-image-digest", "", "immutable release image digest")
 	publish.Flags().StringVar(&f.contractDigest, "contract-digest", "", "schema contract digest")
 	publish.Flags().IntVar(&f.contractVersion, "contract-version", 0, "schema contract version")
