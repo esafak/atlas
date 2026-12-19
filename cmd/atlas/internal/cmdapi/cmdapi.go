@@ -915,7 +915,6 @@ func schemaApplyRunE(cmd *cobra.Command, _ []string, flags *schemaApplyFlags) er
 	return schemaApplyRunEWithFanout(cmd, nil, flags, &fanoutFlags{})
 }
 
-
 // fanoutRequested reports whether the caller asked for any fan-out-only
 // behaviour. A single-target cohort is still a cohort: refusing here would make
 // evidence, reports, and risk overrides unavailable to the first tenant of every
@@ -927,6 +926,7 @@ func fanoutRequested(fanout *fanoutFlags) bool {
 	return len(fanout.allowRisk) > 0 ||
 		fanout.report != "" ||
 		fanout.retryReport != "" ||
+		fanout.approvePlanReport != "" ||
 		fanout.evidenceDir != "" ||
 		fanout.releaseImageDigest != "" || fanout.contractDigest != "" || fanout.contractVersion != 0 ||
 		fanout.globalArtifactDigest != "" || fanout.tenantArtifactDigest != "" ||

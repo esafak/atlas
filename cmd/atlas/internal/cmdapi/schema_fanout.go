@@ -37,6 +37,7 @@ type fanoutFlags struct {
 	allowRisk                []string
 	report                   string
 	retryReport              string
+	approvePlanReport        string
 	evidenceDir              string
 	releaseImageDigest       string
 	contractDigest           string
@@ -91,6 +92,8 @@ type fanoutReport struct {
 	OriginalCohort          string       `json:"original_cohort,omitempty"`
 	OriginalApprovedTargets []string     `json:"original_approved_targets,omitempty"`
 	OriginalFailedTargets   []string     `json:"original_failed_targets,omitempty"`
+	ApprovedPlanRunID       string       `json:"approved_plan_run_id,omitempty"`
+	ApprovedPlanReportSHA   string       `json:"approved_plan_report_sha256,omitempty"`
 	Plans                   []fanoutPlan `json:"plans"`
 }
 
@@ -98,6 +101,7 @@ func addFanoutFlags(cmd *cobra.Command, f *fanoutFlags) {
 	cmd.Flags().StringArrayVar(&f.allowRisk, "allow-risk", nil, "allow a typed risk class (repeatable)")
 	cmd.Flags().StringVar(&f.report, "report", "", "write the complete fan-out report to a local JSON file")
 	cmd.Flags().StringVar(&f.retryReport, "retry-report", "", "retry only targets recorded in a previous fan-out report")
+	cmd.Flags().StringVar(&f.approvePlanReport, "approve-plan-report", "", "non-interactive apply only if the recomputed plan exactly matches this approved dry-run report (per-target plan hashes and cohort); the caller must verify the report SHA-256 against the externally approved digest before invoking")
 	cmd.Flags().StringVar(&f.evidenceDir, "evidence-dir", "", "publish redacted readiness evidence to this local immutable store")
 	cmd.Flags().StringVar(&f.releaseImageDigest, "release-image-digest", "", "immutable release image digest (required with --evidence-dir)")
 	cmd.Flags().StringVar(&f.contractDigest, "contract-digest", "", "schema contract digest (required with --evidence-dir)")
@@ -118,10 +122,14 @@ var fanoutRiskClasses = map[string]bool{
 }
 
 func fanoutPlanHash(p fanoutPlan) string {
+	// p.Target is a truncated redacted digest (display only); bind the full
+	// target URL with a full-strength digest so plans cannot be substituted
+	// across targets. The URL itself is never stored in the report.
+	targetDigest := sha256.Sum256([]byte(p.targetURL))
 	b, _ := json.Marshal(struct {
-		Target, CurrentHash, DesiredHash, ArtifactHash string
-		SQL, Risk                                      []string
-	}{p.Target, p.CurrentHash, p.DesiredHash, p.ArtifactHash, p.SQL, p.Risk})
+		Target, TargetURLDigest, CurrentHash, DesiredHash, ArtifactHash string
+		SQL, Risk                                                       []string
+	}{p.Target, hex.EncodeToString(targetDigest[:]), p.CurrentHash, p.DesiredHash, p.ArtifactHash, p.SQL, p.Risk})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
@@ -258,6 +266,80 @@ func fanoutRun(cmd *cobra.Command, flags schemaApplyFlags, envs []*Env, ff fanou
 	if len(ff.allowRisk) > 0 && ff.report == "" {
 		return errors.New("--allow-risk requires --report so the override is bound to the saved cohort and plan hashes")
 	}
+	// Approved-plan apply: an external approver (e.g. a Flyte human gate)
+	// reviewed a dry-run report; this run may only proceed if the recomputed
+	// plan is byte-identical per target. Risks contained in the approved
+	// plan are bound by its hashes, so no interactive prompts run here.
+	var approvedHashes map[string]string
+	var approvedRunID, approvedReportSHA, approvedCohort string
+	if ff.approvePlanReport != "" {
+		switch {
+		case flags.autoApprove:
+			return errors.New("--approve-plan-report cannot be combined with --auto-approve")
+		case flags.dryRun:
+			return errors.New("--approve-plan-report requires a completed apply; use --report for planning")
+		case ff.retryReport != "":
+			return errors.New("--approve-plan-report cannot be combined with --retry-report")
+		case len(ff.allowRisk) > 0:
+			return errors.New("--approve-plan-report cannot be combined with --allow-risk; risks in the approved plan are bound by its hashes")
+		case ff.report == "":
+			return errors.New("--approve-plan-report requires --report so the completed fan-out is retained")
+		}
+		reportAbs, err := filepath.Abs(ff.report)
+		if err != nil {
+			return err
+		}
+		approvedAbs, err := filepath.Abs(ff.approvePlanReport)
+		if err != nil {
+			return err
+		}
+		if reportAbs == approvedAbs {
+			return errors.New("--report must differ from --approve-plan-report so the approved plan is preserved")
+		}
+		if reportInfo, err := os.Stat(ff.report); err == nil {
+			approvedInfo, err := os.Stat(ff.approvePlanReport)
+			if err != nil {
+				return err
+			}
+			if os.SameFile(reportInfo, approvedInfo) {
+				return errors.New("--report must differ from --approve-plan-report so the approved plan is preserved")
+			}
+		}
+		b, err := os.ReadFile(ff.approvePlanReport)
+		if err != nil {
+			return fmt.Errorf("read approved plan report: %w", err)
+		}
+		var approved fanoutReport
+		if err := json.Unmarshal(b, &approved); err != nil {
+			return fmt.Errorf("decode approved plan report: %w", err)
+		}
+		if approved.Version != "atlas.schema.apply.fanout/v1" {
+			return fmt.Errorf("unsupported approved plan report version %q", approved.Version)
+		}
+		if len(approved.Plans) == 0 {
+			return errors.New("approved plan report contains no targets")
+		}
+		if approved.RunID == "" {
+			return errors.New("approved plan report has no run_id; regenerate it with --report")
+		}
+		approvedHashes = make(map[string]string, len(approved.Plans))
+		for _, p := range approved.Plans {
+			if p.Status != "planned" && p.Status != "no-op" {
+				return fmt.Errorf("approved plan report target %s has status %q; only a dry-run (planned/no-op) report can be approved", p.Target, p.Status)
+			}
+			if _, dup := approvedHashes[p.Target]; dup {
+				return fmt.Errorf("approved plan report contains duplicate target %s", p.Target)
+			}
+			approvedHashes[p.Target] = p.PlanHash
+		}
+		// Approved-plan lineage is recorded on the applied run's report only;
+		// retry fields stay empty so evidence never misrepresents this run
+		// as a retry of the (unpublished) planning run.
+		approvedRunID = approved.RunID
+		reportDigest := sha256.Sum256(b)
+		approvedReportSHA = hex.EncodeToString(reportDigest[:])
+		approvedCohort = approved.Cohort
+	}
 	type retryBinding struct {
 		planHash, artifactHash string
 		drifted                bool
@@ -375,7 +457,19 @@ func fanoutRun(cmd *cobra.Command, flags schemaApplyFlags, envs []*Env, ff fanou
 		}
 		return r
 	}(), "\n")))
-	report := fanoutReport{Version: "atlas.schema.apply.fanout/v1", Cohort: hex.EncodeToString(cohort[:]), RetryOf: ff.retryOf, OriginalCohort: ff.originalCohort, OriginalApprovedTargets: append([]string(nil), ff.originalApprovedTargets...), OriginalFailedTargets: append([]string(nil), ff.originalFailedTargets...), Plans: plans}
+	report := fanoutReport{Version: "atlas.schema.apply.fanout/v1", Cohort: hex.EncodeToString(cohort[:]), RetryOf: ff.retryOf, OriginalCohort: ff.originalCohort, OriginalApprovedTargets: append([]string(nil), ff.originalApprovedTargets...), OriginalFailedTargets: append([]string(nil), ff.originalFailedTargets...), ApprovedPlanRunID: approvedRunID, ApprovedPlanReportSHA: approvedReportSHA, Plans: plans}
+	if approvedHashes != nil {
+		for _, p := range plans {
+			if expected, ok := approvedHashes[p.Target]; !ok || expected != p.PlanHash {
+				closeFanoutPlans(plans)
+				return fmt.Errorf("approved plan hash changed for %s; re-plan and re-approve required", p.Target)
+			}
+		}
+		if len(plans) != len(approvedHashes) || report.Cohort != approvedCohort {
+			closeFanoutPlans(plans)
+			return errors.New("approved plan cohort changed; re-plan and re-approve required")
+		}
+	}
 	if ff.report != "" {
 		runID, err := newRunID()
 		if err != nil {
@@ -389,7 +483,7 @@ func fanoutRun(cmd *cobra.Command, flags schemaApplyFlags, envs []*Env, ff fanou
 		}
 		closeFanoutPlans(plans)
 		if ff.report != "" {
-			if err := writeFanoutReport(ff.report, fanoutReport{Version: report.Version, Cohort: report.Cohort, RunID: report.RunID, RetryOf: report.RetryOf, OriginalCohort: report.OriginalCohort, OriginalApprovedTargets: report.OriginalApprovedTargets, OriginalFailedTargets: report.OriginalFailedTargets, Plans: plans}); err != nil {
+			if err := writeFanoutReport(ff.report, fanoutReport{Version: report.Version, Cohort: report.Cohort, RunID: report.RunID, RetryOf: report.RetryOf, OriginalCohort: report.OriginalCohort, OriginalApprovedTargets: report.OriginalApprovedTargets, OriginalFailedTargets: report.OriginalFailedTargets, ApprovedPlanRunID: report.ApprovedPlanRunID, ApprovedPlanReportSHA: report.ApprovedPlanReportSHA, Plans: plans}); err != nil {
 				return fmt.Errorf("write canceled fan-out report: %w", err)
 			}
 		}
@@ -424,7 +518,7 @@ func fanoutRun(cmd *cobra.Command, flags schemaApplyFlags, envs []*Env, ff fanou
 		closeFanoutPlans(plans)
 		return nil
 	}
-	if !flags.autoApprove && !promptUser(cmd) {
+	if !flags.autoApprove && ff.approvePlanReport == "" && !promptUser(cmd) {
 		return finishCanceled("batch approval declined")
 	}
 	hasRisk := false
@@ -453,7 +547,7 @@ func fanoutRun(cmd *cobra.Command, flags schemaApplyFlags, envs []*Env, ff fanou
 			failed = append(failed, p.Target+" (data transformation forbidden)")
 			continue
 		}
-		if len(p.Risk) > 0 && !containsAll(ff.allowRisk, p.Risk) {
+		if len(p.Risk) > 0 && ff.approvePlanReport == "" && !containsAll(ff.allowRisk, p.Risk) {
 			p.Status, p.Error = "failed", "risk rejected"
 			failed = append(failed, p.Target+" (risk rejected)")
 			continue
@@ -520,7 +614,7 @@ func fanoutRun(cmd *cobra.Command, flags schemaApplyFlags, envs []*Env, ff fanou
 	}
 	closeFanoutPlans(plans)
 	if ff.report != "" {
-		if err := writeFanoutReport(ff.report, fanoutReport{Version: report.Version, Cohort: report.Cohort, RunID: report.RunID, RetryOf: report.RetryOf, OriginalCohort: report.OriginalCohort, OriginalApprovedTargets: report.OriginalApprovedTargets, OriginalFailedTargets: report.OriginalFailedTargets, Plans: plans}); err != nil {
+		if err := writeFanoutReport(ff.report, fanoutReport{Version: report.Version, Cohort: report.Cohort, RunID: report.RunID, RetryOf: report.RetryOf, OriginalCohort: report.OriginalCohort, OriginalApprovedTargets: report.OriginalApprovedTargets, OriginalFailedTargets: report.OriginalFailedTargets, ApprovedPlanRunID: report.ApprovedPlanRunID, ApprovedPlanReportSHA: report.ApprovedPlanReportSHA, Plans: plans}); err != nil {
 			return fmt.Errorf("write fan-out report: %w", err)
 		}
 	}
