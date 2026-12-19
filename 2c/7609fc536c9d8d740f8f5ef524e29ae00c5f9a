@@ -1,0 +1,29 @@
+sql/mysql/diff.go
+  s_315cfc938fed82::t_97b0a8b019c4a1 234-247,262-265,270,279,293-297,300-301,306-308
+sql/mysql/diff_test.go
+  s_170b399854a830::t_e1c6e34dbada3e 741-750,792-795
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2c7609fc536c9d8d740f8f5ef524e29ae00c5f9a",
+  "prompts": {},
+  "sessions": {
+    "s_170b399854a830": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d7411ddf6ffd5GZhNkfEhhb1TQ",
+        "model": "muse-ember-1.1"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    },
+    "s_315cfc938fed82": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d73d91ceaffdiu6l3NsJTuPQvZ",
+        "model": "muse-ember-1.1"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
