@@ -722,6 +722,10 @@ func TestDiff_TiDBFunctionalIndexExpr(t *testing.T) {
 	changes, err = drv.TableDiff(mk("trim(`BOTH` from name)"), mk("trim(BOTH from name)"))
 	require.NoError(t, err)
 	require.NotEmpty(t, changes)
+	// Comments are insignificant and must not defeat the TRIM guard.
+	changes, err = drv.TableDiff(mk("trim(/* c */ `BOTH` from name)"), mk("trim(/* c */ BOTH from name)"))
+	require.NoError(t, err)
+	require.NotEmpty(t, changes)
 }
 
 func TestDiff_CanonicalExpr(t *testing.T) {
@@ -733,7 +737,10 @@ func TestDiff_CanonicalExpr(t *testing.T) {
 	for _, tt := range []struct{ in, want string }{
 		{"lower(name)", "lower(name)"},
 		{"lower(`name`)", "lower(name)"},
-		{"(`a` + `b`)", "(a + b)"},
+		// Only complete argument segments unquote: operator operands
+		// and TRIM/EXTRACT keyword-slot positions keep their quotes.
+		{"(`a` + `b`)", "(`a` + `b`)"},
+		{"concat(`a`, `b`)", "concat(a, b)"},
 		// Tokens that are not columns of the table keep quotes:
 		// equivalence with the bare token cannot be established.
 		{"lower(`other`)", "lower(`other`)"},
@@ -748,8 +755,10 @@ func TestDiff_CanonicalExpr(t *testing.T) {
 		{"abs(`null`)", "abs(`null`)"},
 		{"abs(`1col`)", "abs(`1col`)"},
 		// Keyword slots: bare BOTH/DAY select syntax, quoted are columns.
+		// (Comments are insignificant and must not defeat this.)
 		{"trim(`BOTH` from name)", "trim(`BOTH` from name)"},
-		{"trim(`name` from name)", "trim(name from name)"},
+		{"trim(/* c */ `BOTH` from name)", "trim(/* c */ `BOTH` from name)"},
+		{"trim(`name` from name)", "trim(`name` from name)"},
 		{"extract(`day` from name)", "extract(`day` from name)"},
 		// Backticks inside quoted literals are preserved.
 		{"concat(`a`, '`x`')", "concat(a, '`x`')"},
