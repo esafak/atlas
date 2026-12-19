@@ -180,6 +180,9 @@ func validateEvidenceInputs(f fanoutFlags) error {
 	if f.contractVersion != evidenceVersion {
 		return fmt.Errorf("unsupported evidence contract version %d", f.contractVersion)
 	}
+	if f.evidenceEnvironment != "" && f.evidenceEnvironment != "canary" && f.evidenceEnvironment != "production" {
+		return fmt.Errorf("--evidence-environment must be canary or production (got %q)", f.evidenceEnvironment)
+	}
 	if f.globalArtifactDigest == "" || f.tenantArtifactDigest == "" {
 		return errors.New("--evidence-dir requires global and tenant artifact digests")
 	}
@@ -246,7 +249,11 @@ func evidenceFromFanout(f fanoutFlags, report fanoutReport, plans []fanoutPlan) 
 	if approvedTargets == nil {
 		approvedTargets = []string{}
 	}
-	e := AtlasEvidence{ContractVersion: f.contractVersion, RunID: run, Identity: EvidenceIdentity{f.releaseImageDigest, f.contractDigest, "canary", cohortID}, ArtifactDigests: EvidenceArtifacts{f.globalArtifactDigest, f.tenantArtifactDigest}, Cohort: EvidenceCohort{ID: cohortID, ApprovedTargets: approvedTargets, FailedTargets: []string{}}, AtlasGeneration: f.atlasGeneration, ObservedGeneration: f.observedGeneration, NormalizedSchemaIdentity: f.normalizedSchemaIdentity, CurrentSchemaIdentity: f.currentSchemaIdentity, NoTenantFanout: f.noTenantFanout, OriginalApprovedTargets: append([]string(nil), f.originalApprovedTargets...), OriginalFailedTargets: append([]string(nil), f.originalFailedTargets...), RetryOf: f.retryOf, CreatedAt: now, ExpiresAt: now.Add(24 * time.Hour)}
+	environment := f.evidenceEnvironment
+	if environment == "" {
+		environment = "canary"
+	}
+	e := AtlasEvidence{ContractVersion: f.contractVersion, RunID: run, Identity: EvidenceIdentity{f.releaseImageDigest, f.contractDigest, environment, cohortID}, ArtifactDigests: EvidenceArtifacts{f.globalArtifactDigest, f.tenantArtifactDigest}, Cohort: EvidenceCohort{ID: cohortID, ApprovedTargets: approvedTargets, FailedTargets: []string{}}, AtlasGeneration: f.atlasGeneration, ObservedGeneration: f.observedGeneration, NormalizedSchemaIdentity: f.normalizedSchemaIdentity, CurrentSchemaIdentity: f.currentSchemaIdentity, NoTenantFanout: f.noTenantFanout, OriginalApprovedTargets: append([]string(nil), f.originalApprovedTargets...), OriginalFailedTargets: append([]string(nil), f.originalFailedTargets...), RetryOf: f.retryOf, CreatedAt: now, ExpiresAt: now.Add(24 * time.Hour)}
 	for _, p := range plans {
 		switch p.Status {
 		case "success", "no-op":
@@ -376,7 +383,7 @@ func validateEvidence(e AtlasEvidence) error {
 	if e.ContractVersion != evidenceVersion || !opaqueIdentityPattern.MatchString(e.RunID) {
 		return errors.New("invalid evidence identity")
 	}
-	if !digestPattern.MatchString(e.Identity.ImageDigest) || !digestPattern.MatchString(e.Identity.ContractDigest) || e.Identity.Environment != "canary" || e.Identity.CohortID == "" {
+	if !digestPattern.MatchString(e.Identity.ImageDigest) || !digestPattern.MatchString(e.Identity.ContractDigest) || (e.Identity.Environment != "canary" && e.Identity.Environment != "production") || e.Identity.CohortID == "" {
 		return errors.New("invalid evidence identity")
 	}
 	if !isArtifactDigest(e.ArtifactDigests.Global) || !isArtifactDigest(e.ArtifactDigests.Tenant) {

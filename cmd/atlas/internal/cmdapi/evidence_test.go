@@ -43,6 +43,28 @@ func TestEvidenceIsRedactedAndWriteOnce(t *testing.T) {
 	require.FileExists(t, path+".retention")
 }
 
+func TestEvidenceEnvironmentProductionAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	f := evidenceFlagsForTest(dir)
+	report := fanoutReport{Version: "atlas.schema.apply.fanout/v1", Cohort: "cohort-prod"}
+	// Default stays canary for existing callers.
+	e, err := evidenceFromFanout(f, report, []fanoutPlan{{Target: "target-abcdef123456", Status: "success"}})
+	require.NoError(t, err)
+	require.Equal(t, "canary", e.Identity.Environment)
+	require.NoError(t, validateEvidence(e))
+	// Production identity validates too.
+	f.evidenceEnvironment = "production"
+	e, err = evidenceFromFanout(f, report, []fanoutPlan{{Target: "target-abcdef123456", Status: "success"}})
+	require.NoError(t, err)
+	require.Equal(t, "production", e.Identity.Environment)
+	require.NoError(t, validateEvidence(e))
+	// Unknown environments are rejected at input validation and evidence validation.
+	f.evidenceEnvironment = "qa"
+	require.ErrorContains(t, validateEvidenceInputs(f), "--evidence-environment must be canary or production")
+	e.Identity.Environment = "qa"
+	require.Error(t, validateEvidence(e))
+}
+
 func TestEvidenceFailedStatesNeverClaimSuccess(t *testing.T) {
 	f := evidenceFlagsForTest(t.TempDir())
 	for _, status := range []string{"failed", "drifted", "cancelled"} {
