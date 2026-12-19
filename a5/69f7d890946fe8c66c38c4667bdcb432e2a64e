@@ -1,0 +1,23 @@
+sql/mysql/inspect_test.go
+  s_170b399854a830::t_05aa1a7b4b3755 1070
+sql/mysql/internal/mysqlversion/mysqlversion.go
+  s_170b399854a830::t_2d14a2f467dabd 58-63
+sql/mysql/internal/mysqlversion/mysqlversion_test.go
+  s_170b399854a830::t_be6161195e6851 56-62
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a569f7d890946fe8c66c38c4667bdcb432e2a64e",
+  "prompts": {},
+  "sessions": {
+    "s_170b399854a830": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d7411ddf6ffd5GZhNkfEhhb1TQ",
+        "model": "muse-ember-1.1"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
