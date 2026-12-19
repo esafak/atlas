@@ -1,0 +1,21 @@
+internal/integration/go.mod
+  s_751def98894495::t_5834d0ea9c1112 18,25,59,84-90,92,94-99,101,105-108
+internal/integration/go.sum
+  s_751def98894495::t_73fd2b4225108f 7-8,82-83,91-94,102-103,184-185,201-214,217-218,225-226,233-234,242-245,251-252,266-267,281-282,291-292,296-297,302-309
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3ed0679aaf9acad512fa3a74fdba818ab9981295",
+  "prompts": {},
+  "sessions": {
+    "s_751def98894495": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d74607857ffdsOrFdJGXqaCUsK",
+        "model": "muse-ember-1.1"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
