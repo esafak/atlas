@@ -231,20 +231,20 @@ func isTiDBGeneratedExprName(name string) bool {
 }
 
 // CanonicalExpr implements sqlx.ExprCanonicalizer. It removes backtick
-// quoting from an index-part expression only in the narrow case where
-// both spellings demonstrably reference the same column: the token is
-// a plain identifier (isPlainIdent) naming a column of t, and it forms
-// a complete comma-separated argument segment (previous significant
-// character is '(' or ',', next significant character is ',' or ')'),
-// as in TiDB-inspected "lower(`name`)" vs desired "lower(name)". In
-// every other position the bare token may parse as a keyword, literal
-// or operator instead (TRIM(BOTH FROM ...), EXTRACT(unit FROM ...),
-// a-b, 123), so quoting is preserved verbatim. When equivalence
-// cannot be established the comparison errs toward reporting a
-// change rather than suppressing a real one. Expressions containing
-// comments (including executable /*! ... */ ones) or unterminated
-// quotes are returned unchanged: canonicalization is restricted to
-// comment-free expressions.
+// quoting from an index-part expression only for a narrowly matched
+// form where both spellings demonstrably reference the same column:
+// the token is a plain identifier (isPlainIdent) naming a column of
+// t, and it forms a complete comma-separated argument segment
+// (previous significant character is '(' or ',', next significant
+// character is ',' or ')'), as in TiDB-inspected "lower(`name`)" vs
+// desired "lower(name)". Canonicalization is restricted to
+// comment-free, literal-free expressions: a quote, backslash, or
+// comment marker outside a backtick segment anywhere in the
+// expression returns the input unchanged, because correctly
+// tokenizing literals and comments depends on the sql_mode
+// (e.g. NO_BACKSLASH_ESCAPES) and on executable /*! ... */ comments.
+// When equivalence cannot be established the comparison errs toward
+// reporting a change rather than suppressing a real one.
 func (*diff) CanonicalExpr(t *schema.Table, s string) string {
 	if !strings.Contains(s, "`") {
 		return s
@@ -255,32 +255,20 @@ func (*diff) CanonicalExpr(t *schema.Table, s string) string {
 			cols[strings.ToLower(c.Name)] = true
 		}
 	}
-	masked, ok := maskComments(s)
-	if !ok {
-		return s
-	}
 	var b strings.Builder
 	b.Grow(len(s))
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
+		case c == '\'' || c == '"' || c == '\\':
+			// String literals and escapes: sql_mode-dependent
+			// tokenization; do not scan inside them.
+			return s
 		case c == '/' && i+1 < len(s) && s[i+1] == '*':
-			// Block comments (including executable /*! ... */ ones)
-			// are not insignificant: abandon canonicalization.
 			return s
 		case c == '#':
 			return s
-		case c == '-' && i+1 < len(s) && s[i+1] == '-' &&
-			(i+2 >= len(s) || isSpace(s[i+2])):
+		case c == '-' && i+1 < len(s) && s[i+1] == '-':
 			return s
-		case c == '\'' || c == '"':
-			// Copy quoted literals verbatim; backticks inside them
-			// are string content, not identifier quoting.
-			j, ok := scanQuoted(s, i)
-			if !ok {
-				return s
-			}
-			b.WriteString(s[i:j])
-			i = j - 1
 		case c == '`':
 			j, ok := scanQuoted(s, i)
 			if !ok {
@@ -288,7 +276,7 @@ func (*diff) CanonicalExpr(t *schema.Table, s string) string {
 			}
 			inner := s[i+1 : j-1]
 			if isPlainIdent(inner) && cols[strings.ToLower(inner)] &&
-				isSegmentBoundary(masked, i, j) {
+				isSegmentBoundary(s, i, j) {
 				b.WriteString(inner)
 			} else {
 				b.WriteString(s[i:j])
@@ -302,21 +290,22 @@ func (*diff) CanonicalExpr(t *schema.Table, s string) string {
 }
 
 // isSegmentBoundary reports if the quoted token s[i:j] forms a complete
-// comma-separated argument segment in masked (comments blanked): the
-// previous significant character is '(' or ',' and the next significant
-// character is ',' or ')'. Whitespace and comments are insignificant.
-func isSegmentBoundary(masked string, i, j int) bool {
+// comma-separated argument segment: the previous significant character
+// is '(' or ',' and the next significant character is ',' or ')'.
+// Whitespace is insignificant; comments cannot occur here because
+// CanonicalExpr returns the input unchanged when it encounters one.
+func isSegmentBoundary(s string, i, j int) bool {
 	prev := byte(0)
 	for k := i - 1; k >= 0; k-- {
-		if !isSpace(masked[k]) {
-			prev = masked[k]
+		if !isSpace(s[k]) {
+			prev = s[k]
 			break
 		}
 	}
 	next := byte(0)
-	for k := j; k < len(masked); k++ {
-		if !isSpace(masked[k]) {
-			next = masked[k]
+	for k := j; k < len(s); k++ {
+		if !isSpace(s[k]) {
+			next = s[k]
 			break
 		}
 	}
@@ -325,47 +314,6 @@ func isSegmentBoundary(masked string, i, j int) bool {
 
 func isSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
-}
-
-// maskComments returns s with MySQL comments (/* ... */, -- ..., # ...)
-// replaced by spaces, preserving offsets and quoted literals verbatim.
-// It reports false for unterminated comments or quotes.
-func maskComments(s string) (string, bool) {
-	b := []byte(s)
-	for i := 0; i < len(b); i++ {
-		switch c := b[i]; {
-		case c == '\'' || c == '"' || c == '`':
-			j, ok := scanQuoted(s, i)
-			if !ok {
-				return "", false
-			}
-			i = j - 1
-		case c == '/' && i+1 < len(b) && b[i+1] == '*':
-			end := -1
-			for k := i + 2; k+1 < len(b); k++ {
-				if b[k] == '*' && b[k+1] == '/' {
-					end = k + 2
-					break
-				}
-			}
-			if end < 0 {
-				return "", false
-			}
-			for ; i < end; i++ {
-				if b[i] != '\n' {
-					b[i] = ' '
-				}
-			}
-			i--
-		case c == '#' || (c == '-' && i+1 < len(b) && b[i+1] == '-' &&
-			(i+2 >= len(b) || isSpace(b[i+2]))):
-			for ; i < len(b) && b[i] != '\n'; i++ {
-				b[i] = ' '
-			}
-			i--
-		}
-	}
-	return string(b), true
 }
 
 // isPlainIdent reports if s is an identifier that is valid unquoted and

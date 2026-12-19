@@ -738,6 +738,16 @@ func TestDiff_TiDBFunctionalIndexExpr(t *testing.T) {
 	changes, err = drv.TableDiff(mk("trim(`BOTH` /*! from name */)"), mk("trim(BOTH /*! from name */)"))
 	require.NoError(t, err)
 	require.NotEmpty(t, changes)
+	// Under NO_BACKSLASH_ESCAPES the first literal is '\' and ends at
+	// its quote; a scanner assuming backslash escapes mis-tokenizes
+	// the rest and exposes the backticks. Literals disable
+	// canonicalization, so the expressions stay distinct.
+	changes, err = drv.TableDiff(
+		mk("concat('\\', '(`name`)' /* ' */, name)"),
+		mk("concat('\\', '(name)' /* ' */, name)"),
+	)
+	require.NoError(t, err)
+	require.NotEmpty(t, changes)
 }
 
 func TestDiff_CanonicalExpr(t *testing.T) {
@@ -779,8 +789,10 @@ func TestDiff_CanonicalExpr(t *testing.T) {
 		{"lower(`name`) -- done", "lower(`name`) -- done"},
 		{"trim(`name` from name)", "trim(`name` from name)"},
 		{"extract(`day` from name)", "extract(`day` from name)"},
-		// Backticks inside quoted literals are preserved.
-		{"concat(`a`, '`x`')", "concat(a, '`x`')"},
+		// Any string literal disables canonicalization entirely
+		// (tokenizing it depends on sql_mode), as do comments.
+		{"concat(`a`, '`x`')", "concat(`a`, '`x`')"},
+		{"concat('\\', '(`name`)' /* ' */, name)", "concat('\\', '(`name`)' /* ' */, name)"},
 		{"concat(name, \"`x`\")", "concat(name, \"`x`\")"},
 		{"concat(name, 'a''`b`')", "concat(name, 'a''`b`')"},
 		// Unterminated quoting is not canonicalized.
