@@ -1,0 +1,20 @@
+sql/internal/sqlx/diff.go
+  s_315cfc938fed82::t_cdd97c3634b6be 456
+  s_315cfc938fed82::t_1d8fff8669b868 824
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "50f97605a136ef609e38bced0c266d4695f75605",
+  "prompts": {},
+  "sessions": {
+    "s_315cfc938fed82": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d73d91ceaffdiu6l3NsJTuPQvZ",
+        "model": "muse-ember-1.1"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
