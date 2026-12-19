@@ -1,0 +1,21 @@
+sql/mysql/internal/mysqlversion/mysqlversion.go
+  s_8c2737a4124fb5::t_0b09b239a1ac3f 36-42,46-72
+sql/mysql/internal/mysqlversion/mysqlversion_test.go
+  s_8c2737a4124fb5::t_ef82b8e9468072 38-65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bddc7eeba3b1717ec771c1b628b84d1a2d10c4be",
+  "prompts": {},
+  "sessions": {
+    "s_8c2737a4124fb5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d73e2a1a4ffewjZ7fei870m79s",
+        "model": "deepseek-v4.1-flash"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
