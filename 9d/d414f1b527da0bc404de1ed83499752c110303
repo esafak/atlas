@@ -1,0 +1,24 @@
+sql/clickhouse/driver_test.go
+  h_ea91e2db23540f 307-308,312,327-328,342
+sql/clickhouse/inspect.go
+  h_ea91e2db23540f 428,460-463,465-467,470,472,476,478,481-482,484,487,489,494,505-507,509,511-512,514-517,522
+sql/clickhouse/sqlspec.go
+  h_ea91e2db23540f 208-209,218-233,241-248,479,539-568
+sql/clickhouse/sqlspec_test.go
+  h_ea91e2db23540f 254-286
+sql/clickhouse/util.go
+  h_ea91e2db23540f 232,242-250,266-290,303-318
+sql/clickhouse/util_test.go
+  h_ea91e2db23540f 27,62,78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9dd414f1b527da0bc404de1ed83499752c110303",
+  "prompts": {},
+  "humans": {
+    "h_ea91e2db23540f": {
+      "author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
