@@ -430,3 +430,84 @@ jobs:
       - name: Run integration tests for cockroach
         working-directory: internal/integration
         run: go test -race -count=2 -v -run="Cockroach" -version="cockroach" -timeout 15m ./...
+  integration-clickhouse263:
+    runs-on: ubuntu-latest
+    services:
+      clickhouse263:
+        image: clickhouse/clickhouse-server:26.3-alpine
+        env:
+          CLICKHOUSE_DB: test
+          CLICKHOUSE_PASSWORD: pass
+        ports:
+          - 9100:9000
+        options: >-
+          --health-cmd "clickhouse-client --password pass --query 'SELECT 1'"
+          --health-interval 10s
+          --health-start-period 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: cmd/atlas/go.mod
+      - name: Run integration tests for clickhouse263
+        working-directory: internal/integration
+        run: go test -race -count=2 -v -run="ClickHouse" -version="clickhouse263" -timeout 15m ./...
+        env:
+          CLICKHOUSE_DB: test
+          CLICKHOUSE_PASSWORD: pass
+  integration-clickhouse268:
+    runs-on: ubuntu-latest
+    services:
+      clickhouse268:
+        image: clickhouse/clickhouse-server:26.8-alpine
+        env:
+          CLICKHOUSE_DB: test
+          CLICKHOUSE_PASSWORD: pass
+        ports:
+          - 9101:9000
+        options: >-
+          --health-cmd "clickhouse-client --password pass --query 'SELECT 1'"
+          --health-interval 10s
+          --health-start-period 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: cmd/atlas/go.mod
+      - name: Run integration tests for clickhouse268
+        working-directory: internal/integration
+        run: go test -race -count=2 -v -run="ClickHouse" -version="clickhouse268" -timeout 15m ./...
+        env:
+          CLICKHOUSE_DB: test
+          CLICKHOUSE_PASSWORD: pass
+  integration-clickhouse2612:
+    runs-on: ubuntu-latest
+    services:
+      clickhouse2612:
+        image: clickhouse/clickhouse-server:26.12-alpine
+        env:
+          CLICKHOUSE_DB: test
+          CLICKHOUSE_PASSWORD: pass
+        ports:
+          - 9102:9000
+        options: >-
+          --health-cmd "clickhouse-client --password pass --query 'SELECT 1'"
+          --health-interval 10s
+          --health-start-period 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: cmd/atlas/go.mod
+      - name: Run integration tests for clickhouse2612
+        working-directory: internal/integration
+        run: go test -race -count=2 -v -run="ClickHouse" -version="clickhouse2612" -timeout 15m ./...
+        env:
+          CLICKHOUSE_DB: test
+          CLICKHOUSE_PASSWORD: pass

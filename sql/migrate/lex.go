@@ -120,6 +120,8 @@ type (
 		EscapedStringExt bool
 		// HashComments enables MySQL/MariaDB hash-like (#) comments.
 		HashComments bool
+		// DoubleSlashComments enables C++-style double-slash (//) line comments.
+		DoubleSlashComments bool
 		// Enable the "GO" command as a delimiter.
 		GoCommand bool
 		// BeginEndTerminator is a T-SQL specific option that allows
@@ -255,6 +257,9 @@ Scan:
 		case r == '/' && s.pick() == '*':
 			s.next()
 			s.comment("/*", "*/")
+		case r == '/' && s.DoubleSlashComments && s.pick() == '/':
+			s.next()
+			s.comment("//", "\n")
 		case s.endterm != nil && s.endterm.MatchString(s.input[:s.pos]):
 			text = s.input[:s.pos]
 			break Scan
@@ -438,6 +443,10 @@ Loop:
 
 func (s *Scanner) comment(left, right string) {
 	i := strings.Index(s.input[s.pos:], right)
+	if left == "/*" && right == "*/" {
+		// ClickHouse allows nested C-style comments.
+		i = nestedCommentEnd(s.input[s.pos:], "/*", "*/")
+	}
 	// Not a comment.
 	if i == -1 {
 		return
@@ -458,6 +467,26 @@ func (s *Scanner) comment(left, right string) {
 		s.comments = nil
 	}
 	s.skipSpaces()
+}
+
+func nestedCommentEnd(s, left, right string) int {
+	depth, i := 1, 0
+	for i < len(s) {
+		switch {
+		case strings.HasPrefix(s[i:], left):
+			depth++
+			i += len(left)
+		case strings.HasPrefix(s[i:], right):
+			depth--
+			i += len(right)
+			if depth == 0 {
+				return i - len(right)
+			}
+		default:
+			i++
+		}
+	}
+	return -1
 }
 
 func (s *Scanner) skipSpaces() {

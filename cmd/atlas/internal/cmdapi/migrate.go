@@ -951,19 +951,23 @@ func migrateSetRun(cmd *cobra.Command, args []string, flags migrateSetFlags) (re
 	if err := rrw.Migrate(ctx); err != nil {
 		return err
 	}
-	// Wrap manipulation in a transaction.
-	tx, err := client.Tx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if rerr == nil {
-			rerr = tx.Commit()
-		} else if err2 := tx.Rollback(); err2 != nil {
-			rerr = fmt.Errorf("%v: %w", err2, err)
+	// Wrap manipulation in a transaction, unless the driver does not support transactions.
+	revClient := client
+	if driverSupportsTx(client.Driver) {
+		tx, err := client.Tx(ctx, nil)
+		if err != nil {
+			return err
 		}
-	}()
-	rrw, err = entRevisions(ctx, tx.Client, flags.revisionSchema)
+		defer func() {
+			if rerr == nil {
+				rerr = tx.Commit()
+			} else if err2 := tx.Rollback(); err2 != nil {
+				rerr = fmt.Errorf("%v: %w", err2, err)
+			}
+		}()
+		revClient = tx.Client
+	}
+	rrw, err = entRevisions(ctx, revClient, flags.revisionSchema)
 	if err != nil {
 		return err
 	}
@@ -1976,6 +1980,8 @@ func migrateApplyRun(cmd *cobra.Command, args []string, flags migrateApplyFlags,
 	defer client.Close()
 	// Prevent usage printing after input validation.
 	cmd.SilenceUsage = true
+	// ClickHouse and other transactionless drivers default to tx-mode none.
+	flags.txMode = effectiveTxMode(cmd, client.Driver, flags.txMode)
 	// Acquire a lock.
 	unlock, err := client.Driver.Lock(ctx, applyLockValue, flags.lockTimeout)
 	if err != nil {
