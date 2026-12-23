@@ -429,6 +429,8 @@ func TestPlanDictionaryLifetime(t *testing.T) {
 		{name: "zero", l: &Lifetime{Min: 0, Max: 0, SetMin: true, SetMax: true}, want: "LIFETIME(0)"},
 		{name: "max only", l: &Lifetime{Max: 300, SetMax: true}, want: "LIFETIME(MIN 0 MAX 300)"},
 		{name: "both", l: &Lifetime{Min: 10, Max: 300, SetMin: true, SetMax: true}, want: "LIFETIME(MIN 10 MAX 300)"},
+		{name: "programmatic scalar", l: &Lifetime{Min: 10, Max: 300}, want: "LIFETIME(300)"},
+		{name: "programmatic scalar zero", l: &Lifetime{Min: 10, Max: 0}, want: "LIFETIME(0)"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			plan, err := newDriver(&conn{}).PlanChanges(nil, "apply", []schema.Change{
@@ -438,6 +440,9 @@ func TestPlanDictionaryLifetime(t *testing.T) {
 			require.Contains(t, plan.Changes[0].Cmd, tt.want)
 			require.NotContains(t, plan.Changes[0].Cmd, "LIFETIME(MAX")
 			require.NotContains(t, plan.Changes[0].Cmd, "LIFETIME(MIN 300)")
+			if tt.l != nil && !tt.l.SetMin && !tt.l.SetMax {
+				require.NotContains(t, plan.Changes[0].Cmd, "MIN 10")
+			}
 		})
 	}
 	_, err := newDriver(&conn{}).PlanChanges(nil, "apply", []schema.Change{

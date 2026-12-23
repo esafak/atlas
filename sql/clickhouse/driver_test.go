@@ -301,10 +301,13 @@ func TestInspectMaterializedViewTargets(t *testing.T) {
 		tableRowValues("mv_same_quoted", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_same_quoted TO `demo`.`users` AS SELECT 1", "", "", "demo", "users", "", "", "", "", "SELECT 1"),
 		tableRowValues("mv_weird", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_weird TO `other.db`.`weird.table` AS SELECT 1", "", "", "", "", "", "", "", "", "SELECT 1"),
 		tableRowValues("mv_dotted_local", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_dotted_local TO `a.b` AS SELECT 1", "", "", "", "", "", "", "", "", "SELECT 1"),
+		tableRowValues("mv_spaced", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_spaced TO other . users AS SELECT 1", "", "", "", "", "", "", "", "", "SELECT 1"),
+		tableRowValues("mv_doubled", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_doubled TO `other``db`.`weird``table` AS SELECT 1", "", "", "", "", "", "", "", "", "SELECT 1"),
+		tableRowValues("mv_escaped", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_escaped TO `other\\`db`.`weird``table` AS SELECT 1", "", "", "", "", "", "", "", "", "SELECT 1"),
 	)
 	s, err := d.InspectSchema(context.Background(), "", nil)
 	require.NoError(t, err)
-	require.Len(t, s.Objects, 4)
+	require.Len(t, s.Objects, 7)
 	targets := make(map[string]string, len(s.Objects))
 	for _, o := range s.Objects {
 		mv, ok := o.(*MaterializedView)
@@ -316,8 +319,50 @@ func TestInspectMaterializedViewTargets(t *testing.T) {
 		"mv_same_quoted":  "users",
 		"mv_weird":        "`other.db`.`weird.table`",
 		"mv_dotted_local": "`a.b`",
+		"mv_spaced":       "other.users",
+		"mv_doubled":      "`other``db`.`weird``table`",
+		"mv_escaped":      "`other``db`.`weird``table`",
 	}, targets)
 	require.NoError(t, m.ExpectationsWereMet())
+}
+
+func TestInspectMaterializedViewGeneratedDDL(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		parts []string
+	}{
+		{name: "mv_backslash", parts: []string{`weird\db`, `weird\table`}},
+		{name: "mv_quotes", parts: []string{"other`db", "weird`table"}},
+		{name: "mv_local_backslash", parts: []string{`table\name`}},
+		{name: "mv_dot", parts: []string{"a.b", "c.d"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target, err := canonicalMVTargetParts(tc.parts, "demo")
+			require.NoError(t, err)
+			s := schema.New("demo")
+			mv := &MaterializedView{Name: tc.name, Schema: s, To: target, Def: "SELECT 1"}
+			plan, err := newDriver(&conn{}).PlanChanges(nil, "apply", []schema.Change{&schema.AddObject{O: mv}})
+			require.NoError(t, err)
+			require.Len(t, plan.Changes, 1)
+			ddl := plan.Changes[0].Cmd
+
+			db, m, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			d := newDriver(&conn{ExecQuerier: db, schema: "demo", version: "26.12.4.14"})
+			expectSchema(m, "demo")
+			expectTables(m, "demo",
+				tableRowValues(tc.name, "MaterializedView", ddl, "", "", "", "", "", "", "", "", "SELECT 1"),
+			)
+			got, err := d.InspectSchema(context.Background(), "", nil)
+			require.NoError(t, err)
+			require.Len(t, got.Objects, 1)
+			imv, ok := got.Objects[0].(*MaterializedView)
+			require.True(t, ok)
+			require.Equal(t, target, imv.To)
+			require.NoError(t, m.ExpectationsWereMet())
+		})
+	}
 }
 
 func TestInspectSchemaNotFound(t *testing.T) {

@@ -22,6 +22,10 @@ func TestSplitQualifiedIdent(t *testing.T) {
 		{in: "`a.b`", want: []string{"a.b"}},
 		{in: "`a`.`b`", want: []string{"a", "b"}},
 		{in: "`a``b`.`c`", want: []string{"a`b", "c"}},
+		{in: "`a\\`b`.`c`", want: []string{"a`b", "c"}},
+		{in: "`a\\\\b`", want: []string{`a\b`}},
+		{in: "a . b", want: []string{"a", "b"}},
+		{in: "\"a\\\"b\"", want: []string{`a"b`}},
 		{in: "\"a.b\".\"c\"", want: []string{"a.b", "c"}},
 		{in: "a.", wantErr: "empty identifier component"},
 		{in: "a..b", wantErr: "empty identifier component"},
@@ -52,6 +56,8 @@ func TestCanonicalMVTarget(t *testing.T) {
 		{in: "`a.b`", schema: "demo", want: "`a.b`"},
 		{in: "`a.b`.`c`", schema: "demo", want: "`a.b`.c"},
 		{in: "`a`.`b`", schema: "demo", want: "a.b"},
+		{in: "`a\\\\b`", schema: "demo", want: "`a\\\\b`"},
+		{in: "`a\\`b`", schema: "demo", want: "`a``b`"},
 	} {
 		got, err := canonicalMVTarget(tt.in, tt.schema)
 		if tt.wantErr != "" {
@@ -66,6 +72,22 @@ func TestCanonicalMVTarget(t *testing.T) {
 	require.Equal(t, "`a.b`.t", got)
 }
 
+func TestQualifiedIdentQuoteRoundTrip(t *testing.T) {
+	for _, name := range []string{"a\\b", "a`b", `a"b`, "a.b", "a\\`b"} {
+		q := quoteTargetIdent(name)
+		got, next, err := parseQuotedIdentAt(q, 0)
+		require.NoError(t, err, "name: %q, quoted: %q", name, q)
+		require.Equal(t, name, got, "quoted: %q", q)
+		require.Equal(t, len(q), next)
+		parts, err := splitQualifiedIdent(joinQualifiedIdent([]string{name}))
+		require.NoError(t, err, "quoted: %q", q)
+		require.Equal(t, []string{name}, parts)
+		parts, _, err = parseQualifiedIdentPrefix("  " + quoteTargetIdent(name) + " ENGINE")
+		require.NoError(t, err)
+		require.Equal(t, []string{name}, parts)
+	}
+}
+
 func TestCanonicalLifetime(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -78,6 +100,8 @@ func TestCanonicalLifetime(t *testing.T) {
 		{name: "zero", in: &Lifetime{Min: 0, Max: 0, SetMin: true, SetMax: true}, min: 0, max: 0},
 		{name: "max only", in: &Lifetime{Max: 300, SetMax: true}, min: 0, max: 300},
 		{name: "both", in: &Lifetime{Min: 10, Max: 300, SetMin: true, SetMax: true}, min: 10, max: 300},
+		{name: "programmatic scalar ignores min", in: &Lifetime{Min: 10, Max: 300}, min: 0, max: 300},
+		{name: "programmatic zero max ignores min", in: &Lifetime{Min: 10, Max: 0}, min: 0, max: 0},
 		{name: "min only", in: &Lifetime{Min: 300, SetMin: true}, wantErr: "min requires max"},
 		{name: "zero min only", in: &Lifetime{Min: 0, SetMin: true}, wantErr: "min requires max"},
 	} {

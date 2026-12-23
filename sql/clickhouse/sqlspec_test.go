@@ -238,6 +238,38 @@ materialized "mv_remote" {
 		require.True(t, ok)
 		require.Equal(t, "users", local.To)
 		require.Equal(t, "other.users", remote.To)
+
+		// Marshal must emit a qualified ref for the local target because
+		// duplicate table names forced table declarations to be qualified.
+		out, err := MarshalHCL(r)
+		require.NoError(t, err)
+		require.Contains(t, string(out), "table.demo.users")
+		require.Contains(t, string(out), `"other.users"`)
+		r2 := &schema.Realm{}
+		require.NoError(t, EvalHCLBytes(out, r2, nil))
+		changes, err := (&sqlx.Diff{DiffDriver: &diff{conn: &conn{}}}).RealmDiff(r, r2)
+		require.NoError(t, err)
+		require.Empty(t, changes)
+	})
+	t.Run("unqualified ref resolves to declared table schema", func(t *testing.T) {
+		r := evalRealm(t, `
+schema "demo" {}
+schema "other" {}
+table "users" {
+  schema = schema.other
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+materialized "mv_remote" {
+  schema = schema.demo
+  to = table.users
+  as = "SELECT id FROM other.users"
+}
+`)
+		mv, ok := r.Schemas[0].Objects[0].(*MaterializedView)
+		require.True(t, ok)
+		require.Equal(t, "other.users", mv.To)
 	})
 }
 
@@ -290,6 +322,21 @@ dictionary "d" {
 		s.AddObjects(d)
 		out, err := MarshalHCL(schema.NewRealm(s))
 		require.NoError(t, err)
+		r2 := &schema.Realm{}
+		require.NoError(t, EvalHCLBytes(out, r2, nil))
+		d2, ok := r2.Schemas[0].Objects[0].(*Dictionary)
+		require.True(t, ok)
+		require.True(t, objectsEqual(d, d2))
+	})
+	t.Run("programmatic unflagged lifetime marshals effective scalar bounds", func(t *testing.T) {
+		d := dictOf("")
+		d.Lifetime = &Lifetime{Min: 10, Max: 300}
+		s := schema.New("s")
+		s.AddObjects(d)
+		out, err := MarshalHCL(schema.NewRealm(s))
+		require.NoError(t, err)
+		require.Contains(t, string(out), "max = 300")
+		require.NotContains(t, string(out), "min = ")
 		r2 := &schema.Realm{}
 		require.NoError(t, EvalHCLBytes(out, r2, nil))
 		d2, ok := r2.Schemas[0].Objects[0].(*Dictionary)

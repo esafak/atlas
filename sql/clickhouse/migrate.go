@@ -744,9 +744,16 @@ func (s *state) materializedTargetSQL(mv *MaterializedView) (string, error) {
 	if len(parts) == 2 {
 		// A cross-database target keeps its explicit database and bypasses
 		// SchemaQualifier, which applies only to the object's schema.
-		return chparse.QuoteIdent(parts[0]) + "." + chparse.QuoteIdent(parts[1]), nil
+		return quoteTargetIdent(parts[0]) + "." + quoteTargetIdent(parts[1]), nil
 	}
-	return s.qualify(sn, parts[0]), nil
+	q := sn
+	if s.SchemaQualifier != nil {
+		q = *s.SchemaQualifier
+	}
+	if q == "" {
+		return quoteTargetIdent(parts[0]), nil
+	}
+	return quoteTargetIdent(q) + "." + quoteTargetIdent(parts[0]), nil
 }
 
 func (s *state) createDictionarySQL(d *Dictionary, name string) (string, error) {
@@ -783,9 +790,14 @@ func (s *state) createDictionarySQL(d *Dictionary, name string) (string, error) 
 		if err != nil {
 			return "", fmt.Errorf("clickhouse: dictionary %q lifetime: %w", d.Name, err)
 		}
-		if min == 0 && max == 0 {
+		switch {
+		case min == 0 && max == 0:
 			b.WriteString("LIFETIME(0)\n")
-		} else {
+		case !d.Lifetime.SetMin && !d.Lifetime.SetMax:
+			// Preserve the scalar form for programmatic lifetimes without
+			// explicit presence flags.
+			fmt.Fprintf(&b, "LIFETIME(%d)\n", max)
+		default:
 			fmt.Fprintf(&b, "LIFETIME(MIN %d MAX %d)\n", min, max)
 		}
 	} else {
