@@ -509,7 +509,7 @@ func (*diff) TableAttrDiff(from, to *schema.Table, _ *schema.DiffOptions) ([]sch
 	if c := sqlx.CommentDiff(from.Attrs, to.Attrs); c != nil {
 		changes = append(changes, c)
 	}
-	attrChange := func(fromHas bool, fromA schema.Attr, toHas bool, toA schema.Attr, equal bool, changed func() bool) {
+	attrChange := func(fromHas bool, fromA schema.Attr, toHas bool, toA schema.Attr, changed func() bool) {
 		if !fromHas && !toHas {
 			return
 		}
@@ -529,37 +529,37 @@ func (*diff) TableAttrDiff(from, to *schema.Table, _ *schema.DiffOptions) ([]sch
 	// Engine.
 	fEng, fHas := attrOr[*Engine](from.Attrs)
 	tEng, tHas := attrOr[*Engine](to.Attrs)
-	attrChange(fHas, fEng, tHas, tEng, fHas && tHas && fEng.Name == tEng.Name && normalizeExpr(fEng.Expr) == normalizeExpr(tEng.Expr), func() bool {
+	attrChange(fHas, fEng, tHas, tEng, func() bool {
 		return fEng.Name != tEng.Name || normalizeExpr(fEng.Expr) != normalizeExpr(tEng.Expr)
 	})
 	// Sort key (ORDER BY).
 	fOrd, fHas := attrOr[*OrderBy](from.Attrs)
 	tOrd, tHas := attrOr[*OrderBy](to.Attrs)
-	attrChange(fHas, fOrd, tHas, tOrd, fHas && tHas && keyPartsEqual(fOrd.Parts, tOrd.Parts), func() bool {
+	attrChange(fHas, fOrd, tHas, tOrd, func() bool {
 		return !keyPartsEqual(fOrd.Parts, tOrd.Parts)
 	})
 	// Partition key.
 	fPart, fHas := attrOr[*PartitionBy](from.Attrs)
 	tPart, tHas := attrOr[*PartitionBy](to.Attrs)
-	attrChange(fHas, fPart, tHas, tPart, fHas && tHas && fPart.X == tPart.X, func() bool {
+	attrChange(fHas, fPart, tHas, tPart, func() bool {
 		return fPart.X != tPart.X
 	})
 	// Sampling key.
 	fSmp, fHas := attrOr[*SampleBy](from.Attrs)
 	tSmp, tHas := attrOr[*SampleBy](to.Attrs)
-	attrChange(fHas, fSmp, tHas, tSmp, fHas && tHas && fSmp.X == tSmp.X, func() bool {
+	attrChange(fHas, fSmp, tHas, tSmp, func() bool {
 		return fSmp.X != tSmp.X
 	})
 	// TTL.
 	fTTL, fHas := attrOr[*TTL](from.Attrs)
 	tTTL, tHas := attrOr[*TTL](to.Attrs)
-	attrChange(fHas, fTTL, tHas, tTTL, fHas && tHas && fTTL.X == tTTL.X, func() bool {
+	attrChange(fHas, fTTL, tHas, tTTL, func() bool {
 		return fTTL.X != tTTL.X
 	})
 	// Settings.
 	fSet, fHas := attrOr[*Settings](from.Attrs)
 	tSet, tHas := attrOr[*Settings](to.Attrs)
-	attrChange(fHas, fSet, tHas, tSet, fHas && tHas && reflect.DeepEqual(fSet.Values, tSet.Values), func() bool {
+	attrChange(fHas, fSet, tHas, tSet, func() bool {
 		return !reflect.DeepEqual(fSet.Values, tSet.Values)
 	})
 	// Checks.

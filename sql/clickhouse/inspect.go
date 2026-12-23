@@ -299,8 +299,6 @@ func (i *inspect) addTable(s *schema.Schema, row tableRow) error {
 		pk := &schema.Index{}
 		pk.AddParts(parts...)
 		t.SetPrimaryKey(pk)
-	} else if len(parsed.PrimaryKey) > 0 {
-		// Explicit `PRIMARY KEY tuple()`/empty means no PK.
 	}
 	if parsed.PartitionBy != "" {
 		t.AddAttrs(&PartitionBy{X: parsed.PartitionBy})

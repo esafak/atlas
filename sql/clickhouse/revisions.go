@@ -228,9 +228,9 @@ func (r *revisions) insert(ctx context.Context, rev *migrate.Revision, deleted b
 	_, err := r.conn.ExecContext(ctx, q,
 		rev.Version,
 		rev.Description,
-		uint8(rev.Type),
-		uint32(rev.Applied),
-		uint32(rev.Total),
+		uint8(rev.Type),     //nolint:gosec // RevisionType is a small bitmask.
+		uint32(rev.Applied), //nolint:gosec // Applied is bounded by statement count.
+		uint32(rev.Total),   //nolint:gosec // Total is bounded by statement count.
 		executed,
 		int64(rev.ExecutionTime),
 		rev.Error,
@@ -264,7 +264,7 @@ func scanRevisionRow(s scanner) (*revisionRow, error) {
 	rev := &migrate.Revision{
 		Version:         version,
 		Description:     description.String,
-		Type:            migrate.RevisionType(typ.Int64),
+		Type:            migrate.RevisionType(typ.Int64), //nolint:gosec // Stored as UInt8. Only non-negative values are read.
 		Applied:         int(applied.Int64),
 		Total:           int(total.Int64),
 		ExecutedAt:      executed.Time,
@@ -286,7 +286,7 @@ func newUUID() string {
 		// Fallback to a timestamp-based value; this should never happen in practice.
 		now := time.Now().UnixNano()
 		for i := range b {
-			b[i] = byte(now >> (uint(i) * 8))
+			b[i] = byte(now >> (uint(i) * 8)) //nolint:gosec // Deterministic fallback UUID bytes.
 		}
 	}
 	b[6] = (b[6] & 0x0f) | 0x40
