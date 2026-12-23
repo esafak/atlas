@@ -1,0 +1,21 @@
+.github/workflows/ci-dialect_oss.yaml
+  s_8f1e61c28cb0a3::t_f4007429bac215 437,464,491
+internal/ci/jobs_oss.go
+  s_8f1e61c28cb0a3::t_a2197db244b917 67,75,83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d601e07cc13cee925c56bc58520d0a4f5ee1a464",
+  "prompts": {},
+  "sessions": {
+    "s_8f1e61c28cb0a3": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d5e63be92ffe1Ujd26eINFk7Td",
+        "model": "deepseek-v4.1-flash"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
