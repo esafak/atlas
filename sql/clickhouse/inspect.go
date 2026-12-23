@@ -421,15 +421,11 @@ var (
 )
 
 func parseMaterializedHeader(create string, row tableRow, mv *MaterializedView) error {
-	header := create
-	if idx := findTopLevelKeyword(create, "AS"); idx >= 0 {
-		header = create[:idx]
-	}
 	sn := ""
 	if mv.Schema != nil {
 		sn = mv.Schema.Name
 	}
-	target, ok, err := findMaterializedTarget(header, sn)
+	target, ok, header, err := scanMaterializedHeader(create, sn)
 	if err != nil {
 		return fmt.Errorf("clickhouse: materialized view %q: %w", mv.Name, err)
 	}
@@ -461,39 +457,41 @@ func parseMaterializedHeader(create string, row tableRow, mv *MaterializedView) 
 	return nil
 }
 
-// findMaterializedTarget finds a top-level TO clause and parses its target
-// with a quote-aware qualified identifier parser.
-func findMaterializedTarget(header, schemaName string) (string, bool, error) {
+// scanMaterializedHeader scans a CREATE MATERIALIZED VIEW statement up to the
+// top-level AS query delimiter, consuming a TO target before checking for AS
+// so target names such as other.as are not mistaken for the delimiter.
+func scanMaterializedHeader(create, schemaName string) (target string, hasTarget bool, header string, err error) {
 	depth := 0
-	for i := 0; i < len(header); {
-		c := header[i]
+	header = create
+	for i := 0; i < len(create); {
+		c := create[i]
 		switch {
 		case c == '\'':
-			next, err := skipSingleQuoted(header, i)
+			next, err := skipSingleQuoted(create, i)
 			if err != nil {
-				return "", false, err
+				return "", false, "", err
 			}
 			i = next
 		case c == '`' || c == '"':
-			_, next, err := parseQuotedIdentAt(header, i)
+			_, next, err := parseQuotedIdentAt(create, i)
 			if err != nil {
-				return "", false, err
+				return "", false, "", err
 			}
 			i = next
-		case c == '/' && i+1 < len(header) && header[i+1] == '*':
-			next, err := skipBlockComment(header, i)
+		case c == '/' && i+1 < len(create) && create[i+1] == '*':
+			next, err := skipBlockComment(create, i)
 			if err != nil {
-				return "", false, err
+				return "", false, "", err
 			}
 			i = next
-		case c == '-' && i+1 < len(header) && header[i+1] == '-':
+		case c == '-' && i+1 < len(create) && create[i+1] == '-':
 			i += 2
-			for i < len(header) && header[i] != '\n' {
+			for i < len(create) && create[i] != '\n' {
 				i++
 			}
 		case c == '#':
 			i++
-			for i < len(header) && header[i] != '\n' {
+			for i < len(create) && create[i] != '\n' {
 				i++
 			}
 		case c == '(':
@@ -504,71 +502,24 @@ func findMaterializedTarget(header, schemaName string) (string, bool, error) {
 				depth--
 			}
 			i++
-		case depth == 0 && isTopLevelKeywordAt(header, i, "TO"):
-			parts, _, err := parseQualifiedIdentPrefix(header[i+len("TO"):])
+		case depth == 0 && !hasTarget && isTopLevelKeywordAt(create, i, "TO"):
+			rest := create[i+len("TO"):]
+			parts, remaining, err := parseQualifiedIdentPrefix(rest)
 			if err != nil {
-				return "", false, fmt.Errorf("parsing TO target: %w", err)
+				return "", false, "", fmt.Errorf("parsing TO target: %w", err)
 			}
-			target, err := canonicalMVTargetParts(parts, schemaName)
-			if err != nil {
-				return "", false, fmt.Errorf("parsing TO target: %w", err)
+			if target, err = canonicalMVTargetParts(parts, schemaName); err != nil {
+				return "", false, "", fmt.Errorf("parsing TO target: %w", err)
 			}
-			return target, true, nil
+			hasTarget = true
+			i += len("TO") + len(rest) - len(remaining)
+		case depth == 0 && isTopLevelKeywordAt(create, i, "AS"):
+			return target, hasTarget, create[:i], nil
 		default:
 			i++
 		}
 	}
-	return "", false, nil
-}
-
-func findTopLevelKeyword(s, keyword string) int {
-	depth := 0
-	for i := 0; i < len(s); {
-		c := s[i]
-		switch {
-		case c == '\'':
-			next, err := skipSingleQuoted(s, i)
-			if err != nil {
-				return -1
-			}
-			i = next
-		case c == '`' || c == '"':
-			_, next, err := parseQuotedIdentAt(s, i)
-			if err != nil {
-				return -1
-			}
-			i = next
-		case c == '/' && i+1 < len(s) && s[i+1] == '*':
-			next, err := skipBlockComment(s, i)
-			if err != nil {
-				return -1
-			}
-			i = next
-		case c == '-' && i+1 < len(s) && s[i+1] == '-':
-			i += 2
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
-		case c == '#':
-			i++
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
-		case c == '(':
-			depth++
-			i++
-		case c == ')':
-			if depth > 0 {
-				depth--
-			}
-			i++
-		case depth == 0 && isTopLevelKeywordAt(s, i, keyword):
-			return i
-		default:
-			i++
-		}
-	}
-	return -1
+	return target, hasTarget, header, nil
 }
 
 func isTopLevelKeywordAt(s string, i int, keyword string) bool {

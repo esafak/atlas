@@ -205,6 +205,8 @@ func (c *Codec) EvalOptions(p *hclparse.Parser, v any, opts *schemahcl.EvalOptio
 }
 
 type (
+	// tableRefKey matches table references using the encoded components
+	// produced by schemahcl.Ref.Path for bracket-label references.
 	tableRefKey struct {
 		qualifier, name string
 	}
@@ -213,6 +215,22 @@ type (
 	}
 )
 
+func tableRefKeyOf(path []string) (tableRefKey, error) {
+	ref := schemahcl.BuildRef([]schemahcl.PathIndex{{T: "table", V: path}})
+	parsed, err := (&schemahcl.Ref{V: ref.V}).Path()
+	if err != nil {
+		return tableRefKey{}, err
+	}
+	if len(parsed) != 1 || len(parsed[0].V) < 1 || len(parsed[0].V) > 2 {
+		return tableRefKey{}, fmt.Errorf("invalid table reference path %q", path)
+	}
+	key := tableRefKey{name: parsed[0].V[len(parsed[0].V)-1]}
+	if len(parsed[0].V) == 2 {
+		key.qualifier = parsed[0].V[0]
+	}
+	return key, nil
+}
+
 func resolveTableRefs(tables []*sqlspec.Table) (map[tableRefKey]tableRefTarget, error) {
 	refs := make(map[tableRefKey]tableRefTarget, len(tables))
 	for _, t := range tables {
@@ -220,7 +238,14 @@ func resolveTableRefs(tables []*sqlspec.Table) (map[tableRefKey]tableRefTarget, 
 		if err != nil {
 			return nil, err
 		}
-		k := tableRefKey{qualifier: t.Qualifier, name: t.Name}
+		path := []string{t.Name}
+		if t.Qualifier != "" {
+			path = []string{t.Qualifier, t.Name}
+		}
+		k, err := tableRefKeyOf(path)
+		if err != nil {
+			return nil, err
+		}
 		if _, dup := refs[k]; dup {
 			return nil, fmt.Errorf("duplicate table reference %q", t.Name)
 		}
@@ -451,7 +476,7 @@ func (c *Codec) marshalSchemaObjects(d *doc, s *schema.Schema) error {
 					if err != nil {
 						return fmt.Errorf("clickhouse: materialized view %q target: %w", o.Name, err)
 					}
-					if ok {
+					if ok && safeTableRefPath(path) {
 						ref := schemahcl.BuildRef([]schemahcl.PathIndex{{T: "table", V: path}})
 						ms.Extra.SetAttr(schemahcl.RefAttr("to", ref))
 					} else {
@@ -509,6 +534,36 @@ func tableRefPath(tables []*sqlspec.Table, schemaName, tableName string) ([]stri
 		return []string{t.Name}, true, nil
 	}
 	return nil, false, nil
+}
+
+// safeTableRefPath reports whether path components can be represented as a
+// plain HCL reference without bracket-label escaping.
+func safeTableRefPath(path []string) bool {
+	if len(path) == 0 || len(path) > 2 {
+		return false
+	}
+	for _, p := range path {
+		if !simpleHCLIdent(p) {
+			return false
+		}
+	}
+	return true
+}
+
+func simpleHCLIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '_':
+		case i > 0 && c >= '0' && c <= '9':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func tableSpec(t *schema.Table) (*sqlspec.Table, error) {

@@ -229,7 +229,7 @@ func parseTargetIdentAt(s string, i int) (string, int, error) {
 }
 
 // parseQuotedIdentAt reads a backtick- or double-quote-delimited identifier,
-// handling doubled quotes and backslash escapes for quote and backslash.
+// handling doubled quotes, ClickHouse escape sequences, and escaped quotes.
 func parseQuotedIdentAt(s string, i int) (string, int, error) {
 	if i >= len(s) || (s[i] != '`' && s[i] != '"') {
 		return "", i, fmt.Errorf("expected quoted identifier at %q", s[i:])
@@ -239,9 +239,15 @@ func parseQuotedIdentAt(s string, i int) (string, int, error) {
 	for j := i + 1; j < len(s); {
 		c := s[j]
 		switch {
-		case c == '\\' && j+1 < len(s) && (s[j+1] == '\\' || s[j+1] == q):
-			b.WriteByte(s[j+1])
-			j += 2
+		case c == '\\' && j+1 < len(s):
+			if v, ok := decodeIdentEscape(s[j+1]); ok {
+				b.WriteByte(v)
+				j += 2
+				continue
+			}
+			// Keep unknown escapes verbatim.
+			b.WriteByte(c)
+			j++
 		case c == q:
 			if j+1 < len(s) && s[j+1] == q {
 				b.WriteByte(q)
@@ -257,6 +263,31 @@ func parseQuotedIdentAt(s string, i int) (string, int, error) {
 	return "", i, fmt.Errorf("unclosed quoted identifier %q", s[i:])
 }
 
+func decodeIdentEscape(c byte) (byte, bool) {
+	switch c {
+	case 'n':
+		return '\n', true
+	case 't':
+		return '\t', true
+	case 'r':
+		return '\r', true
+	case 'b':
+		return '\b', true
+	case 'f':
+		return '\f', true
+	case 'v':
+		return '\v', true
+	case 'a':
+		return '\a', true
+	case '0':
+		return 0, true
+	case '\\', '\'', '"', '`':
+		return c, true
+	default:
+		return 0, false
+	}
+}
+
 // quoteTargetIdent quotes an identifier using the inverse escaping rules of
 // parseQuotedIdentAt and splitQualifiedIdent.
 func quoteTargetIdent(s string) string {
@@ -269,6 +300,22 @@ func quoteTargetIdent(s string) string {
 			b.WriteString("``")
 		case '\\':
 			b.WriteString(`\\`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\v':
+			b.WriteString(`\v`)
+		case '\a':
+			b.WriteString(`\a`)
+		case 0:
+			b.WriteString(`\0`)
 		default:
 			b.WriteByte(c)
 		}

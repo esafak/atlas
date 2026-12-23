@@ -251,6 +251,39 @@ materialized "mv_remote" {
 		require.NoError(t, err)
 		require.Empty(t, changes)
 	})
+	t.Run("escaped table refs round-trip with string target", func(t *testing.T) {
+		r := evalRealm(t, `
+schema "s" {}
+table "a\\b" {
+  schema = schema.s
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+materialized "mv" {
+  schema = schema.s
+  to = table["a\\b"]
+  as = "SELECT 1"
+}
+`)
+		mv, ok := r.Schemas[0].Objects[0].(*MaterializedView)
+		require.True(t, ok)
+		want, err := canonicalMVTargetParts([]string{`a\b`}, "s")
+		require.NoError(t, err)
+		require.Equal(t, want, mv.To)
+
+		out, err := MarshalHCL(r)
+		require.NoError(t, err)
+		require.NotContains(t, string(out), "table[")
+		r2 := &schema.Realm{}
+		require.NoError(t, EvalHCLBytes(out, r2, nil))
+		mv2, ok := r2.Schemas[0].Objects[0].(*MaterializedView)
+		require.True(t, ok)
+		require.Equal(t, want, mv2.To)
+		changes, err := (&sqlx.Diff{DiffDriver: &diff{conn: &conn{}}}).RealmDiff(r, r2)
+		require.NoError(t, err)
+		require.Empty(t, changes)
+	})
 	t.Run("unqualified ref resolves to declared table schema", func(t *testing.T) {
 		r := evalRealm(t, `
 schema "demo" {}

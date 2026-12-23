@@ -24,6 +24,7 @@ func TestSplitQualifiedIdent(t *testing.T) {
 		{in: "`a``b`.`c`", want: []string{"a`b", "c"}},
 		{in: "`a\\`b`.`c`", want: []string{"a`b", "c"}},
 		{in: "`a\\\\b`", want: []string{`a\b`}},
+		{in: "`a\\tb`", want: []string{"a\tb"}},
 		{in: "a . b", want: []string{"a", "b"}},
 		{in: "\"a\\\"b\"", want: []string{`a"b`}},
 		{in: "\"a.b\".\"c\"", want: []string{"a.b", "c"}},
@@ -58,6 +59,7 @@ func TestCanonicalMVTarget(t *testing.T) {
 		{in: "`a`.`b`", schema: "demo", want: "a.b"},
 		{in: "`a\\\\b`", schema: "demo", want: "`a\\\\b`"},
 		{in: "`a\\`b`", schema: "demo", want: "`a``b`"},
+		{in: "`a\\tb`", schema: "demo", want: "`a\\tb`"},
 	} {
 		got, err := canonicalMVTarget(tt.in, tt.schema)
 		if tt.wantErr != "" {
@@ -73,7 +75,7 @@ func TestCanonicalMVTarget(t *testing.T) {
 }
 
 func TestQualifiedIdentQuoteRoundTrip(t *testing.T) {
-	for _, name := range []string{"a\\b", "a`b", `a"b`, "a.b", "a\\`b"} {
+	for _, name := range []string{"a\\b", "a`b", `a"b`, "a.b", "a\\`b", "a\tb", "a\nb"} {
 		q := quoteTargetIdent(name)
 		got, next, err := parseQuotedIdentAt(q, 0)
 		require.NoError(t, err, "name: %q, quoted: %q", name, q)

@@ -304,10 +304,12 @@ func TestInspectMaterializedViewTargets(t *testing.T) {
 		tableRowValues("mv_spaced", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_spaced TO other . users AS SELECT 1", "", "", "", "", "", "", "", "", "SELECT 1"),
 		tableRowValues("mv_doubled", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_doubled TO `other``db`.`weird``table` AS SELECT 1", "", "", "", "", "", "", "", "", "SELECT 1"),
 		tableRowValues("mv_escaped", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_escaped TO `other\\`db`.`weird``table` AS SELECT 1", "", "", "", "", "", "", "", "", "SELECT 1"),
+		tableRowValues("mv_target_as", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_target_as TO other.as AS SELECT 1", "", "", "", "", "", "", "", "", "SELECT 1"),
+		tableRowValues("mv_tab", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_tab TO `other\\told`.`tab\\there` AS SELECT 1", "", "", "", "", "", "", "", "", "SELECT 1"),
 	)
 	s, err := d.InspectSchema(context.Background(), "", nil)
 	require.NoError(t, err)
-	require.Len(t, s.Objects, 7)
+	require.Len(t, s.Objects, 9)
 	targets := make(map[string]string, len(s.Objects))
 	for _, o := range s.Objects {
 		mv, ok := o.(*MaterializedView)
@@ -322,6 +324,8 @@ func TestInspectMaterializedViewTargets(t *testing.T) {
 		"mv_spaced":       "other.users",
 		"mv_doubled":      "`other``db`.`weird``table`",
 		"mv_escaped":      "`other``db`.`weird``table`",
+		"mv_target_as":    "other.as",
+		"mv_tab":          "`other\\told`.`tab\\there`",
 	}, targets)
 	require.NoError(t, m.ExpectationsWereMet())
 }
@@ -335,6 +339,7 @@ func TestInspectMaterializedViewGeneratedDDL(t *testing.T) {
 		{name: "mv_quotes", parts: []string{"other`db", "weird`table"}},
 		{name: "mv_local_backslash", parts: []string{`table\name`}},
 		{name: "mv_dot", parts: []string{"a.b", "c.d"}},
+		{name: "mv_tab", parts: []string{"other\told", "tab\there"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target, err := canonicalMVTargetParts(tc.parts, "demo")
