@@ -122,6 +122,10 @@ type (
 		HashComments bool
 		// DoubleSlashComments enables C++-style double-slash (//) line comments.
 		DoubleSlashComments bool
+		// NestedBlockComments enables nested C-style (/* ... */) comments.
+		// Defaults to false, matching SQL implementations that terminate at the
+		// first closing delimiter.
+		NestedBlockComments bool
 		// Enable the "GO" command as a delimiter.
 		GoCommand bool
 		// BeginEndTerminator is a T-SQL specific option that allows
@@ -443,8 +447,7 @@ Loop:
 
 func (s *Scanner) comment(left, right string) {
 	i := strings.Index(s.input[s.pos:], right)
-	if left == "/*" && right == "*/" {
-		// ClickHouse allows nested C-style comments.
+	if left == "/*" && right == "*/" && s.NestedBlockComments {
 		i = nestedCommentEnd(s.input[s.pos:], "/*", "*/")
 	}
 	// Not a comment.

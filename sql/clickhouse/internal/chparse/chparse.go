@@ -1099,8 +1099,19 @@ func takeParenClause(s string) (string, string, error) {
 
 func parseLifetime(inner string, d *Dictionary) {
 	inner = strings.TrimSpace(inner)
-	// MIN x MAX y
 	fields := strings.Fields(inner)
+	// Scalar lifetime LIFETIME(n) is equivalent to MIN 0 MAX n, and
+	// ClickHouse formats it in that expanded form.
+	if len(fields) == 1 {
+		if n, err := strconv.Atoi(fields[0]); err == nil {
+			d.LifetimeMin = 0
+			d.LifetimeMax = n
+			d.SetMin = true
+			d.SetMax = true
+		}
+		return
+	}
+	// MIN x MAX y
 	for i := 0; i < len(fields); i++ {
 		switch strings.ToUpper(fields[i]) {
 		case "MIN":
@@ -1121,7 +1132,7 @@ func parseLifetime(inner string, d *Dictionary) {
 			}
 		default:
 			if n, err := strconv.Atoi(fields[i]); err == nil {
-				d.LifetimeMin = n
+				d.LifetimeMin = 0
 				d.LifetimeMax = n
 				d.SetMin = true
 				d.SetMax = true

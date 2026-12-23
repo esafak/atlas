@@ -78,6 +78,31 @@ func TestScanner_TiDBExecutableComments(t *testing.T) {
 	require.NotEmpty(t, leading[0].Comments)
 }
 
+func TestScanner_BlockCommentNesting(t *testing.T) {
+	input := "SELECT 1 /* outer /* inner */ ; SELECT 2 */; SELECT 3;"
+	texts := func(sc *Scanner) []string {
+		stmts, err := sc.Scan(input)
+		require.NoError(t, err)
+		out := make([]string, len(stmts))
+		for i, s := range stmts {
+			out[i] = s.Text
+		}
+		return out
+	}
+	// The default scanner terminates a block comment at the first */.
+	require.Equal(t, []string{
+		"SELECT 1 /* outer /* inner */ ;",
+		"SELECT 2 */;",
+		"SELECT 3;",
+	}, texts(&Scanner{}))
+
+	// Nested block comments are opt-in for dialects that allow them.
+	require.Equal(t, []string{
+		"SELECT 1 /* outer /* inner */ ; SELECT 2 */;",
+		"SELECT 3;",
+	}, texts(&Scanner{ScannerOptions: ScannerOptions{NestedBlockComments: true}}))
+}
+
 func TestScanner_EscapedStrings(t *testing.T) {
 	path := filepath.Join("testdata", "lexescaped")
 	dir, err := NewLocalDir(path)

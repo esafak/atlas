@@ -10,6 +10,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestParseDictionaryLifetime(t *testing.T) {
+	for _, tt := range []struct {
+		expr           string
+		min, max       int
+		setMin, setMax bool
+	}{
+		{expr: "300", min: 0, max: 300, setMin: true, setMax: true},
+		{expr: "MIN 0 MAX 300", min: 0, max: 300, setMin: true, setMax: true},
+		{expr: "MIN 5 MAX 300", min: 5, max: 300, setMin: true, setMax: true},
+		{expr: "0", min: 0, max: 0, setMin: true, setMax: true},
+	} {
+		ddl := "CREATE DICTIONARY db.d (`id` UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 't')) LAYOUT(HASH()) LIFETIME(" + tt.expr + ")"
+		d, err := ParseCreateDictionary(ddl)
+		require.NoError(t, err, "expr: %s", tt.expr)
+		require.True(t, d.HasLifetime, "expr: %s", tt.expr)
+		require.Equal(t, tt.min, d.LifetimeMin, "expr: %s", tt.expr)
+		require.Equal(t, tt.max, d.LifetimeMax, "expr: %s", tt.expr)
+		require.Equal(t, tt.setMin, d.SetMin, "expr: %s", tt.expr)
+		require.Equal(t, tt.setMax, d.SetMax, "expr: %s", tt.expr)
+	}
+}
+
 func TestParseCreateTable(t *testing.T) {
 	ddl := "CREATE TABLE db.events\n(\n" +
 		"    `id` UInt64,\n" +

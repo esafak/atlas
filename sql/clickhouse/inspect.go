@@ -225,9 +225,15 @@ func (i *inspect) addTable(s *schema.Schema, row tableRow) error {
 			mv.Def = sqlAfterTopLevel(row.create, "AS")
 		}
 		mv.Def = stripSchemaQualifier(strings.TrimSpace(mv.Def), s.Name)
-		parseMaterializedHeader(row.create, row, mv)
-		if mv.To != "" && s.Name != "" {
-			mv.To = strings.TrimPrefix(mv.To, s.Name+".")
+		if err := parseMaterializedHeader(row.create, row, mv); err != nil {
+			return err
+		}
+		if mv.To != "" {
+			target, err := canonicalMVTarget(mv.To, s.Name)
+			if err != nil {
+				return fmt.Errorf("clickhouse: materialized view %q target: %w", row.name, err)
+			}
+			mv.To = target
 		}
 		if row.comment != "" {
 			mv.AddAttrs(&schema.Comment{Text: row.comment})
@@ -420,7 +426,7 @@ var (
 	reEngine = regexp.MustCompile(`(?i)\bENGINE\s*=\s*`)
 )
 
-func parseMaterializedHeader(create string, row tableRow, mv *MaterializedView) {
+func parseMaterializedHeader(create string, row tableRow, mv *MaterializedView) error {
 	header := create
 	if idx := chparse.FindTopLevelKeyword(create, "AS"); idx >= 0 {
 		header = create[:idx]
@@ -440,12 +446,21 @@ func parseMaterializedHeader(create string, row tableRow, mv *MaterializedView) 
 	}
 	mv.Populate = regexp.MustCompile(`(?i)\bPOPULATE\b`).MatchString(header)
 	if mv.To == "" && row.targetT != "" && !strings.HasPrefix(row.targetT, ".inner") {
+		parts := []string{row.targetT}
 		if row.targetDB != "" {
-			mv.To = row.targetDB + "." + row.targetT
-		} else {
-			mv.To = row.targetT
+			parts = []string{row.targetDB, row.targetT}
 		}
+		sn := ""
+		if mv.Schema != nil {
+			sn = mv.Schema.Name
+		}
+		target, err := canonicalMVTargetParts(parts, sn)
+		if err != nil {
+			return fmt.Errorf("clickhouse: materialized view %q target: %w", mv.Name, err)
+		}
+		mv.To = target
 	}
+	return nil
 }
 
 func sqlAfterTopLevel(create, keyword string) string {

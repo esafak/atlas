@@ -5,6 +5,7 @@
 package clickhouse
 
 import (
+	"fmt"
 	"testing"
 
 	"ariga.io/atlas/sql/internal/sqlx"
@@ -163,6 +164,143 @@ func TestCodecEvalAndMarshal(t *testing.T) {
 	require.Len(t, r2.Schemas, 1)
 	require.Len(t, r2.Schemas[0].Tables, 1)
 	require.Len(t, r2.Schemas[0].Objects, 3)
+}
+
+func TestMaterializedViewTargetsHCL(t *testing.T) {
+	t.Run("local and cross-database targets round-trip", func(t *testing.T) {
+		r := evalRealm(t, `
+schema "demo" {}
+table "users" {
+  schema = schema.demo
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+materialized "mv_local" {
+  schema = schema.demo
+  to = table.users
+  as = "SELECT id FROM users"
+}
+materialized "mv_remote_ref" {
+  schema = schema.demo
+  to = "other.users"
+  as = "SELECT id FROM other.users"
+}
+`)
+		s := r.Schemas[0]
+		require.Len(t, s.Objects, 2)
+		local, ok := s.Objects[0].(*MaterializedView)
+		require.True(t, ok)
+		remote, ok := s.Objects[1].(*MaterializedView)
+		require.True(t, ok)
+		require.Equal(t, "users", local.To)
+		require.Equal(t, "other.users", remote.To)
+
+		out, err := MarshalHCL(r)
+		require.NoError(t, err)
+		require.Contains(t, string(out), `"other.users"`)
+		r2 := &schema.Realm{}
+		require.NoError(t, EvalHCLBytes(out, r2, nil))
+		require.Empty(t, diffSchemas(t, r, r2))
+	})
+	t.Run("qualified table references preserve schema", func(t *testing.T) {
+		r := evalRealm(t, `
+schema "demo" {}
+schema "other" {}
+table "demo" "users" {
+  schema = schema.demo
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+table "other" "users" {
+  schema = schema.other
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+materialized "mv_local" {
+  schema = schema.demo
+  to = table.demo.users
+  as = "SELECT id FROM demo.users"
+}
+materialized "mv_remote" {
+  schema = schema.demo
+  to = table.other.users
+  as = "SELECT id FROM other.users"
+}
+`)
+		s := r.Schemas[0]
+		require.Len(t, s.Objects, 2)
+		local, ok := s.Objects[0].(*MaterializedView)
+		require.True(t, ok)
+		remote, ok := s.Objects[1].(*MaterializedView)
+		require.True(t, ok)
+		require.Equal(t, "users", local.To)
+		require.Equal(t, "other.users", remote.To)
+	})
+}
+
+func TestDictionaryLifetimeHCL(t *testing.T) {
+	const base = `
+schema "s" {}
+dictionary "d" {
+  schema = schema.s
+  source = sql("CLICKHOUSE(TABLE 'users')")
+  layout = sql("HASH()")
+  key "id" { type = UInt64 }
+  attribute "name" { type = String }
+%s
+}`
+	dictOf := func(block string) *Dictionary {
+		r := evalRealm(t, fmt.Sprintf(base, block))
+		d, ok := r.Schemas[0].Objects[0].(*Dictionary)
+		require.True(t, ok)
+		return d
+	}
+	t.Run("max only normalized and round-trips optionality", func(t *testing.T) {
+		d := dictOf("  lifetime {\n    max = 300\n  }")
+		require.NotNil(t, d.Lifetime)
+		require.Equal(t, 0, d.Lifetime.Min)
+		require.Equal(t, 300, d.Lifetime.Max)
+		require.False(t, d.Lifetime.SetMin)
+		require.True(t, d.Lifetime.SetMax)
+		s := schema.New("s")
+		s.AddObjects(d)
+		out, err := MarshalHCL(schema.NewRealm(s))
+		require.NoError(t, err)
+		require.Contains(t, string(out), "max = 300")
+		require.NotContains(t, string(out), "min = ")
+		r2 := &schema.Realm{}
+		require.NoError(t, EvalHCLBytes(out, r2, nil))
+		d2, ok := r2.Schemas[0].Objects[0].(*Dictionary)
+		require.True(t, ok)
+		require.True(t, objectsEqual(d, d2))
+	})
+	t.Run("empty block equals zero", func(t *testing.T) {
+		d := dictOf("  lifetime {}")
+		require.NotNil(t, d.Lifetime)
+		omitted := dictOf("")
+		require.Equal(t, 0, d.Lifetime.Min)
+		require.Equal(t, 0, d.Lifetime.Max)
+		require.False(t, d.Lifetime.SetMin)
+		require.False(t, d.Lifetime.SetMax)
+		require.True(t, objectsEqual(omitted, d))
+		s := schema.New("s")
+		s.AddObjects(d)
+		out, err := MarshalHCL(schema.NewRealm(s))
+		require.NoError(t, err)
+		r2 := &schema.Realm{}
+		require.NoError(t, EvalHCLBytes(out, r2, nil))
+		d2, ok := r2.Schemas[0].Objects[0].(*Dictionary)
+		require.True(t, ok)
+		require.True(t, objectsEqual(d, d2))
+	})
+	t.Run("min only rejected", func(t *testing.T) {
+		r := &schema.Realm{}
+		err := EvalHCLBytes([]byte(fmt.Sprintf(base, "  lifetime {\n    min = 300\n  }")), r, nil)
+		require.ErrorContains(t, err, "min requires max")
+	})
 }
 
 func TestCodecRejectsUnsupportedEngines(t *testing.T) {

@@ -290,6 +290,36 @@ func TestInspectSchema(t *testing.T) {
 	require.NoError(t, m.ExpectationsWereMet())
 }
 
+func TestInspectMaterializedViewTargets(t *testing.T) {
+	db, m, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	d := newDriver(&conn{ExecQuerier: db, schema: "demo", version: "26.12.4.14"})
+	expectSchema(m, "demo")
+	expectTables(m, "demo",
+		tableRowValues("mv_remote", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_remote TO other.users AS SELECT id FROM other.users", "", "", "other", "users", "", "", "", "", "SELECT id FROM other.users"),
+		tableRowValues("mv_same_quoted", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_same_quoted TO `demo`.`users` AS SELECT 1", "", "", "demo", "users", "", "", "", "", "SELECT 1"),
+		tableRowValues("mv_weird", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_weird TO `other.db`.`weird.table` AS SELECT 1", "", "", "", "", "", "", "", "", "SELECT 1"),
+		tableRowValues("mv_dotted_local", "MaterializedView", "CREATE MATERIALIZED VIEW demo.mv_dotted_local TO `a.b` AS SELECT 1", "", "", "", "", "", "", "", "", "SELECT 1"),
+	)
+	s, err := d.InspectSchema(context.Background(), "", nil)
+	require.NoError(t, err)
+	require.Len(t, s.Objects, 4)
+	targets := make(map[string]string, len(s.Objects))
+	for _, o := range s.Objects {
+		mv, ok := o.(*MaterializedView)
+		require.True(t, ok)
+		targets[mv.Name] = mv.To
+	}
+	require.Equal(t, map[string]string{
+		"mv_remote":       "other.users",
+		"mv_same_quoted":  "users",
+		"mv_weird":        "`other.db`.`weird.table`",
+		"mv_dotted_local": "`a.b`",
+	}, targets)
+	require.NoError(t, m.ExpectationsWereMet())
+}
+
 func TestInspectSchemaNotFound(t *testing.T) {
 	db, m, err := sqlmock.New()
 	require.NoError(t, err)

@@ -74,8 +74,7 @@ type (
 	}
 
 	lifetimeSpec struct {
-		Min   int        `spec:"min"`
-		Max   int        `spec:"max"`
+		schemahcl.DefaultExtension
 		Range *hcl.Range `spec:",range"`
 	}
 
@@ -382,11 +381,23 @@ func (c *Codec) marshalSchema(d *doc, s *schema.Schema) error {
 		case *MaterializedView:
 			ms := &materializedSpec{Name: o.Name, Schema: specutil.SchemaRef(s.Name), As: o.Def}
 			if o.To != "" {
-				if tbl, ok := s.Table(o.To); ok {
-					ref := schemahcl.BuildRef([]schemahcl.PathIndex{{T: "table", V: []string{tbl.Name}}})
-					ms.Extra.SetAttr(schemahcl.RefAttr("to", ref))
+				target, err := canonicalMVTarget(o.To, s.Name)
+				if err != nil {
+					return fmt.Errorf("clickhouse: materialized view %q target: %w", o.Name, err)
+				}
+				parts, err := splitQualifiedIdent(target)
+				if err != nil {
+					return fmt.Errorf("clickhouse: materialized view %q target: %w", o.Name, err)
+				}
+				if len(parts) == 1 {
+					if tbl, ok := s.Table(parts[0]); ok {
+						ref := schemahcl.BuildRef([]schemahcl.PathIndex{{T: "table", V: []string{tbl.Name}}})
+						ms.Extra.SetAttr(schemahcl.RefAttr("to", ref))
+					} else {
+						ms.Extra.SetAttr(schemahcl.StringAttr("to", target))
+					}
 				} else {
-					ms.Extra.SetAttr(schemahcl.StringAttr("to", o.To))
+					ms.Extra.SetAttr(schemahcl.StringAttr("to", target))
 				}
 			}
 			if o.Engine != "" {
@@ -887,23 +898,35 @@ func convertKeyBlock(r *schemahcl.Resource, t *schema.Table) (*OrderBy, error) {
 }
 
 func convertMaterializedAttrs(spec *materializedSpec, mv *MaterializedView) error {
+	sn := ""
+	if mv.Schema != nil {
+		sn = mv.Schema.Name
+	}
 	if attr, ok := spec.Attr("to"); ok {
-		var to string
+		var target string
 		if attr.IsRef() {
 			v, err := attr.Ref()
 			if err != nil {
 				return fmt.Errorf("clickhouse: materialized %q to: %w", mv.Name, err)
 			}
-			to = v
+			path, err := (&schemahcl.Ref{V: v}).Path()
+			if err != nil {
+				return fmt.Errorf("clickhouse: materialized %q to: %w", mv.Name, err)
+			}
+			if len(path) != 1 || path[0].T != "table" {
+				return fmt.Errorf("clickhouse: materialized %q to: reference %q must refer to a table", mv.Name, v)
+			}
+			if target, err = canonicalMVTargetParts(path[0].V, sn); err != nil {
+				return fmt.Errorf("clickhouse: materialized %q to: %w", mv.Name, err)
+			}
 		} else if s, err := attrString(attr); err == nil {
-			to = s
+			if target, err = canonicalMVTarget(s, sn); err != nil {
+				return fmt.Errorf("clickhouse: materialized %q to: %w", mv.Name, err)
+			}
 		} else {
 			return fmt.Errorf("clickhouse: materialized %q to: %w", mv.Name, err)
 		}
-		mv.To = strings.TrimPrefix(strings.TrimSpace(to), "$")
-		if i := strings.LastIndex(mv.To, "."); i >= 0 {
-			mv.To = strings.Trim(mv.To[i+1:], "[]\"")
-		}
+		mv.To = target
 	}
 	if attr, ok := spec.Attr("engine"); ok {
 		expr, err := attrExpr(attr)
@@ -988,7 +1011,30 @@ func convertDictionary(spec *dictionarySpec) (*Dictionary, error) {
 		d.Attributes = append(d.Attributes, a)
 	}
 	if spec.Lifetime != nil {
-		d.Lifetime = &Lifetime{Min: spec.Lifetime.Min, Max: spec.Lifetime.Max, SetMin: true, SetMax: true}
+		l := &Lifetime{}
+		if attr, ok := spec.Lifetime.Attr("min"); ok {
+			n, err := attr.Int()
+			if err != nil {
+				return nil, fmt.Errorf("clickhouse: dictionary %q lifetime min: %w", spec.Name, err)
+			}
+			l.Min, l.SetMin = n, true
+		}
+		if attr, ok := spec.Lifetime.Attr("max"); ok {
+			n, err := attr.Int()
+			if err != nil {
+				return nil, fmt.Errorf("clickhouse: dictionary %q lifetime max: %w", spec.Name, err)
+			}
+			l.Max, l.SetMax = n, true
+		}
+		switch {
+		case l.SetMin && !l.SetMax:
+			return nil, fmt.Errorf("clickhouse: dictionary %q lifetime: min requires max", spec.Name)
+		case l.SetMax && !l.SetMin:
+			// ClickHouse only accepts scalar or full MIN/MAX lifetime syntax;
+			// a max-only lifetime is normalized to MIN 0 MAX n.
+			l.Min = 0
+		}
+		d.Lifetime = l
 	}
 	return d, nil
 }
@@ -1039,7 +1085,20 @@ func dictionarySpecOf(d *Dictionary, schemaName string) (*dictionarySpec, error)
 		ds.Attributes = append(ds.Attributes, af)
 	}
 	if d.Lifetime != nil {
-		ds.Lifetime = &lifetimeSpec{Min: d.Lifetime.Min, Max: d.Lifetime.Max}
+		ls := &lifetimeSpec{}
+		switch {
+		case d.Lifetime.SetMin:
+			ls.Extra.SetAttr(schemahcl.IntAttr("min", d.Lifetime.Min))
+		case d.Lifetime.Min != 0:
+			ls.Extra.SetAttr(schemahcl.IntAttr("min", d.Lifetime.Min))
+		}
+		switch {
+		case d.Lifetime.SetMax:
+			ls.Extra.SetAttr(schemahcl.IntAttr("max", d.Lifetime.Max))
+		case !d.Lifetime.SetMin && d.Lifetime.Max != 0:
+			ls.Extra.SetAttr(schemahcl.IntAttr("max", d.Lifetime.Max))
+		}
+		ds.Lifetime = ls
 	}
 	return ds, nil
 }
