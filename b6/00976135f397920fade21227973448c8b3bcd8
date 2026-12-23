@@ -1,0 +1,16 @@
+sql/clickhouse/driver_test.go
+  h_ea91e2db23540f 309-310,314,331-332
+sql/clickhouse/inspect.go
+  h_ea91e2db23540f 461-463,465-468,471,530-587
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b600976135f397920fade21227973448c8b3bcd8",
+  "prompts": {},
+  "humans": {
+    "h_ea91e2db23540f": {
+      "author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
