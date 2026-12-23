@@ -143,6 +143,9 @@ func applyChanges(ctx context.Context, client *sqlclient.Client, changes []schem
 	if txMode == txModeNone {
 		return client.ApplyChanges(ctx, changes, opts...)
 	}
+	if !driverSupportsTx(client.Driver) {
+		return fmt.Errorf("transactions are not supported by the connected driver; use --tx-mode=none")
+	}
 	tx, err := client.Tx(ctx, nil)
 	if err != nil {
 		return err
@@ -773,4 +776,22 @@ func fixFileURLs(src []string) []string {
 		}
 	}
 	return src
+}
+
+// effectiveTxMode returns the transaction mode to use for the command,
+// defaulting to none for transactionless drivers when --tx-mode was not set.
+func effectiveTxMode(cmd *cobra.Command, drv any, mode string) string {
+	if !cmd.Flags().Changed(flagTxMode) && mode == txModeFile && !driverSupportsTx(drv) {
+		return txModeNone
+	}
+	return mode
+}
+
+// driverSupportsTx reports if the driver supports transactions. Drivers may
+// implement interface{ SupportsTx() bool } to opt out.
+func driverSupportsTx(drv any) bool {
+	if t, ok := drv.(interface{ SupportsTx() bool }); ok {
+		return t.SupportsTx()
+	}
+	return true
 }

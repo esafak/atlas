@@ -8,6 +8,20 @@ package main
 
 //go:generate go run . -flavor Community -suffix oss
 
+var (
+	clickhouseEnv = []string{
+		"CLICKHOUSE_DB: test",
+		"CLICKHOUSE_PASSWORD: pass",
+	}
+	clickhouseOptions = []string{
+		`--health-cmd "clickhouse-client --password pass --query 'SELECT 1'"`,
+		`--health-interval 10s`,
+		`--health-start-period 10s`,
+		`--health-timeout 5s`,
+		`--health-retries 10`,
+	}
+)
+
 func init() {
 	data.GoVersions = goVersions{"1.26.4"}
 	data.GlobalEnv = []struct{ K, V string }{
@@ -47,6 +61,30 @@ func init() {
 				docker logs atlas-cockroach
 				exit 1`,
 			}},
+		},
+		Job{
+			Version: "clickhouse263",
+			Image:   "clickhouse/clickhouse-server:26.3",
+			Regex:   "ClickHouse",
+			Env:     clickhouseEnv,
+			Ports:   []string{"9100:9000"},
+			Options: clickhouseOptions,
+		},
+		Job{
+			Version: "clickhouse268",
+			Image:   "clickhouse/clickhouse-server:26.8",
+			Regex:   "ClickHouse",
+			Env:     clickhouseEnv,
+			Ports:   []string{"9101:9000"},
+			Options: clickhouseOptions,
+		},
+		Job{
+			Version: "clickhouse2612",
+			Image:   "clickhouse/clickhouse-server:26.12",
+			Regex:   "ClickHouse",
+			Env:     clickhouseEnv,
+			Ports:   []string{"9102:9000"},
+			Options: clickhouseOptions,
 		},
 	)
 }

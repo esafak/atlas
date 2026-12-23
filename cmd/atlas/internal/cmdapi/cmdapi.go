@@ -1046,7 +1046,7 @@ func schemaApplyRun(cmd *cobra.Command, flags schemaApplyFlags, env *Env) error 
 		if plan, err = client.PlanChanges(ctx, "", changes, planOptions(client)...); err != nil {
 			return err
 		}
-		if err = applyChanges(ctx, client, changes, flags.txMode); err == nil {
+		if err = applyChanges(ctx, client, changes, effectiveTxMode(cmd, client.Driver, flags.txMode)); err == nil {
 			applied = len(plan.Changes)
 		} else if i, ok := err.(interface{ Applied() int }); ok && i.Applied() < len(plan.Changes) {
 			applied, cause = i.Applied(), &cmdlog.StmtError{Stmt: plan.Changes[i.Applied()].Cmd, Text: err.Error()}
@@ -1062,7 +1062,7 @@ func schemaApplyRun(cmd *cobra.Command, flags schemaApplyFlags, env *Env) error 
 		case flags.dryRun:
 			return nil
 		case flags.autoApprove:
-			return applyChanges(ctx, client, changes, flags.txMode)
+			return applyChanges(ctx, client, changes, effectiveTxMode(cmd, client.Driver, flags.txMode))
 		default:
 			return promptApply(cmd, flags, diff, client, dev)
 		}
@@ -1165,7 +1165,7 @@ func summary(cmd *cobra.Command, c *sqlclient.Client, changes []schema.Change, t
 
 func promptApply(cmd *cobra.Command, flags schemaApplyFlags, diff *diff, client, _ *sqlclient.Client) error {
 	if !flags.dryRun && (flags.autoApprove || promptUser(cmd)) {
-		return applyChanges(cmd.Context(), client, diff.changes, flags.txMode)
+		return applyChanges(cmd.Context(), client, diff.changes, effectiveTxMode(cmd, client.Driver, flags.txMode))
 	}
 	return nil
 }
