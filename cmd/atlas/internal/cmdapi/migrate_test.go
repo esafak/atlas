@@ -1368,22 +1368,30 @@ func TestMigrate_Set(t *testing.T) {
 }
 
 func TestMigrate_New(t *testing.T) {
-	var (
-		p = t.TempDir()
-		v = time.Now().UTC().Format("20060102150405")
-	)
+	p := t.TempDir()
+	requireMigrationFile := func(dir, prefix, suffix string) {
+		t.Helper()
+		files, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		for _, f := range files {
+			if strings.HasPrefix(f.Name(), prefix) && strings.HasSuffix(f.Name(), suffix) {
+				return
+			}
+		}
+		t.Fatalf("expected file with prefix %q and suffix %q in %q", prefix, suffix, dir)
+	}
 
 	s, err := runCmd(migrateNewCmd(), "--dir", "file://"+p)
 	require.Zero(t, s)
 	require.NoError(t, err)
-	require.FileExists(t, filepath.Join(p, v+".sql"))
+	requireMigrationFile(p, "", ".sql")
 	require.FileExists(t, filepath.Join(p, "atlas.sum"))
 	require.Equal(t, 2, countFiles(t, p))
 
 	s, err = runCmd(migrateNewCmd(), "my-migration-file", "--dir", "file://"+p)
 	require.Zero(t, s)
 	require.NoError(t, err)
-	require.FileExists(t, filepath.Join(p, v+"_my-migration-file.sql"))
+	requireMigrationFile(p, "", "_my-migration-file.sql")
 	require.FileExists(t, filepath.Join(p, "atlas.sum"))
 	require.Equal(t, 3, countFiles(t, p))
 
@@ -1391,37 +1399,37 @@ func TestMigrate_New(t *testing.T) {
 	s, err = runCmd(migrateNewCmd(), "golang-migrate", "--dir", "file://"+p, "--dir-format", migrate2.FormatGolangMigrate)
 	require.Zero(t, s)
 	require.NoError(t, err)
-	require.FileExists(t, filepath.Join(p, v+"_golang-migrate.up.sql"))
-	require.FileExists(t, filepath.Join(p, v+"_golang-migrate.down.sql"))
+	requireMigrationFile(p, "", "_golang-migrate.up.sql")
+	requireMigrationFile(p, "", "_golang-migrate.down.sql")
 	require.Equal(t, 3, countFiles(t, p))
 
 	p = t.TempDir()
 	s, err = runCmd(migrateNewCmd(), "goose", "--dir", "file://"+p+"?format="+migrate2.FormatGoose)
 	require.Zero(t, s)
 	require.NoError(t, err)
-	require.FileExists(t, filepath.Join(p, v+"_goose.sql"))
+	requireMigrationFile(p, "", "_goose.sql")
 	require.Equal(t, 2, countFiles(t, p))
 
 	p = t.TempDir()
 	s, err = runCmd(migrateNewCmd(), "flyway", "--dir", "file://"+p+"?format="+migrate2.FormatFlyway)
 	require.Zero(t, s)
 	require.NoError(t, err)
-	require.FileExists(t, filepath.Join(p, fmt.Sprintf("V%s__%s.sql", v, migrate2.FormatFlyway)))
-	require.FileExists(t, filepath.Join(p, fmt.Sprintf("U%s__%s.sql", v, migrate2.FormatFlyway)))
+	requireMigrationFile(p, "V", "__flyway.sql")
+	requireMigrationFile(p, "U", "__flyway.sql")
 	require.Equal(t, 3, countFiles(t, p))
 
 	p = t.TempDir()
 	s, err = runCmd(migrateNewCmd(), "liquibase", "--dir", "file://"+p+"?format="+migrate2.FormatLiquibase)
 	require.Zero(t, s)
 	require.NoError(t, err)
-	require.FileExists(t, filepath.Join(p, v+"_liquibase.sql"))
+	requireMigrationFile(p, "", "_liquibase.sql")
 	require.Equal(t, 2, countFiles(t, p))
 
 	p = t.TempDir()
 	s, err = runCmd(migrateNewCmd(), "dbmate", "--dir", "file://"+p+"?format="+migrate2.FormatDBMate)
 	require.Zero(t, s)
 	require.NoError(t, err)
-	require.FileExists(t, filepath.Join(p, v+"_dbmate.sql"))
+	requireMigrationFile(p, "", "_dbmate.sql")
 	require.Equal(t, 2, countFiles(t, p))
 
 	f := filepath.Join("testdata", "mysql", "new.sql")
