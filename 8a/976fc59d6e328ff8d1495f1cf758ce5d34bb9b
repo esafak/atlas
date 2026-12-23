@@ -1,0 +1,40 @@
+sql/clickhouse/diff.go
+  h_ea91e2db23540f 114-122,137-149,151,153-159,164-165,189-190,226,239,247-266,268,594-600,602-608,610-611,620-621,626,630-632,634,640-642,644,647-648,657-658
+sql/clickhouse/diff_test.go
+  h_ea91e2db23540f 8,409-591
+sql/clickhouse/driver_test.go
+  h_ea91e2db23540f 293-322
+sql/clickhouse/inspect.go
+  h_ea91e2db23540f 228-236,429,449,451,453-461,463
+sql/clickhouse/internal/chparse/chparse.go
+  h_ea91e2db23540f 1103-1114,1135
+sql/clickhouse/internal/chparse/chparse_test.go
+  h_ea91e2db23540f 13-34
+sql/clickhouse/migrate.go
+  h_ea91e2db23540f 708-710,712,731-751,782-789,868
+sql/clickhouse/migrate_test.go
+  h_ea91e2db23540f 10,362-448
+sql/clickhouse/sqlspec.go
+  h_ea91e2db23540f 77,384-398,400,901-904,906,912-921,923-925,929,1014-1037,1088-1101
+sql/clickhouse/sqlspec_test.go
+  h_ea91e2db23540f 8,169-305
+sql/clickhouse/util.go
+  h_ea91e2db23540f 7-12,126-268
+sql/clickhouse/util_test.go
+  h_ea91e2db23540f 13-100
+sql/migrate/lex.go
+  h_ea91e2db23540f 125-128,450
+sql/migrate/lex_test.go
+  h_ea91e2db23540f 81-105
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "8a976fc59d6e328ff8d1495f1cf758ce5d34bb9b",
+  "prompts": {},
+  "humans": {
+    "h_ea91e2db23540f": {
+      "author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
