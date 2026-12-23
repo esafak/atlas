@@ -458,12 +458,17 @@ func parseMaterializedHeader(create string, row tableRow, mv *MaterializedView) 
 }
 
 // scanMaterializedHeader scans a CREATE MATERIALIZED VIEW statement up to the
-// top-level AS query delimiter, consuming a TO target before checking for AS
-// so target names such as other.as are not mistaken for the delimiter.
+// top-level AS query delimiter, consuming the view name and any TO target
+// before checking for clause keywords so names such as demo.as and demo.to or
+// targets such as other.as are not mistaken for delimiters.
 func scanMaterializedHeader(create, schemaName string) (target string, hasTarget bool, header string, err error) {
+	i, err := skipMaterializedViewName(create)
+	if err != nil {
+		return "", false, "", err
+	}
 	depth := 0
 	header = create
-	for i := 0; i < len(create); {
+	for i < len(create) {
 		c := create[i]
 		switch {
 		case c == '\'':
@@ -520,6 +525,64 @@ func scanMaterializedHeader(create, schemaName string) (target string, hasTarget
 		}
 	}
 	return target, hasTarget, header, nil
+}
+
+// skipMaterializedViewName consumes the CREATE MATERIALIZED VIEW declaration
+// through the qualified view name, returning the index of the remaining text.
+func skipMaterializedViewName(s string) (int, error) {
+	i := skipIdentSpaces(s, 0)
+	word, next := peekHeaderWord(s, i)
+	if !strings.EqualFold(word, "CREATE") {
+		return 0, fmt.Errorf("expected CREATE, got %q", word)
+	}
+	i = next
+	for {
+		word, next = peekHeaderWord(s, i)
+		switch {
+		case strings.EqualFold(word, "OR"), strings.EqualFold(word, "REPLACE"), strings.EqualFold(word, "TEMPORARY"):
+			i = next
+		case strings.EqualFold(word, "MATERIALIZED"):
+			w, n := peekHeaderWord(s, next)
+			if !strings.EqualFold(w, "VIEW") {
+				return 0, fmt.Errorf("expected VIEW after MATERIALIZED, got %q", w)
+			}
+			i = n
+			goto name
+		default:
+			return 0, fmt.Errorf("expected MATERIALIZED VIEW, got %q", word)
+		}
+	}
+name:
+	word, next = peekHeaderWord(s, i)
+	if strings.EqualFold(word, "IF") {
+		w, n := peekHeaderWord(s, next)
+		if strings.EqualFold(w, "NOT") {
+			w, n = peekHeaderWord(s, n)
+			if !strings.EqualFold(w, "EXISTS") {
+				return 0, fmt.Errorf("expected EXISTS after IF NOT, got %q", w)
+			}
+			i = n
+		}
+	}
+	i = skipIdentSpaces(s, i)
+	_, rest, err := parseQualifiedIdentPrefix(s[i:])
+	if err != nil {
+		return 0, fmt.Errorf("parsing materialized view name: %w", err)
+	}
+	return i + len(s[i:]) - len(rest), nil
+}
+
+func peekHeaderWord(s string, i int) (string, int) {
+	i = skipIdentSpaces(s, i)
+	start := i
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$') {
+			break
+		}
+		i += size
+	}
+	return s[start:i], i
 }
 
 func isTopLevelKeywordAt(s string, i int, keyword string) bool {
