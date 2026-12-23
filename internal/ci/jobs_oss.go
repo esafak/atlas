@@ -64,7 +64,7 @@ func init() {
 		},
 		Job{
 			Version: "clickhouse263",
-			Image:   "clickhouse/clickhouse-server:26.3",
+			Image:   "clickhouse/clickhouse-server:26.3-alpine",
 			Regex:   "ClickHouse",
 			Env:     clickhouseEnv,
 			Ports:   []string{"9100:9000"},
@@ -72,7 +72,7 @@ func init() {
 		},
 		Job{
 			Version: "clickhouse268",
-			Image:   "clickhouse/clickhouse-server:26.8",
+			Image:   "clickhouse/clickhouse-server:26.8-alpine",
 			Regex:   "ClickHouse",
 			Env:     clickhouseEnv,
 			Ports:   []string{"9101:9000"},
@@ -80,7 +80,7 @@ func init() {
 		},
 		Job{
 			Version: "clickhouse2612",
-			Image:   "clickhouse/clickhouse-server:26.12",
+			Image:   "clickhouse/clickhouse-server:26.12-alpine",
 			Regex:   "ClickHouse",
 			Env:     clickhouseEnv,
 			Ports:   []string{"9102:9000"},

@@ -434,7 +434,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       clickhouse263:
-        image: clickhouse/clickhouse-server:26.3
+        image: clickhouse/clickhouse-server:26.3-alpine
         env:
           CLICKHOUSE_DB: test
           CLICKHOUSE_PASSWORD: pass
@@ -461,7 +461,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       clickhouse268:
-        image: clickhouse/clickhouse-server:26.8
+        image: clickhouse/clickhouse-server:26.8-alpine
         env:
           CLICKHOUSE_DB: test
           CLICKHOUSE_PASSWORD: pass
@@ -488,7 +488,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       clickhouse2612:
-        image: clickhouse/clickhouse-server:26.12
+        image: clickhouse/clickhouse-server:26.12-alpine
         env:
           CLICKHOUSE_DB: test
           CLICKHOUSE_PASSWORD: pass
