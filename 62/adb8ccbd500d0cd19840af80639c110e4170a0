@@ -1,0 +1,21 @@
+sql/clickhouse/diff.go
+  s_8f1e61c28cb0a3::t_3cb39df184f07f 512,532,538,544,550,556,562
+sql/clickhouse/revisions.go
+  s_8f1e61c28cb0a3::t_c6fb15c34df711 231-233,267,289
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "62adb8ccbd500d0cd19840af80639c110e4170a0",
+  "prompts": {},
+  "sessions": {
+    "s_8f1e61c28cb0a3": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d5e63be92ffe1Ujd26eINFk7Td",
+        "model": "deepseek-v4.1-flash"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
