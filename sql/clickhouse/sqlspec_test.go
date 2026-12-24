@@ -251,6 +251,57 @@ materialized "mv_remote" {
 		require.NoError(t, err)
 		require.Empty(t, changes)
 	})
+	t.Run("duplicate unqualified tables tolerated unless referenced", func(t *testing.T) {
+		r := evalRealm(t, `
+schema "tenant1" {}
+schema "tenant2" {}
+table "events" {
+  schema = schema.tenant1
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+table "events" {
+  schema = schema.tenant2
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+materialized "mv_copy" {
+  schema = schema.tenant1
+  to = "tenant2.events"
+  as = "SELECT 1"
+}
+`)
+		require.Len(t, r.Schemas, 2)
+		for _, s := range r.Schemas {
+			_, ok := s.Table("events")
+			require.True(t, ok, "schema %q missing events table", s.Name)
+		}
+		r2 := &schema.Realm{}
+		err := EvalHCLBytes([]byte(`
+schema "tenant1" {}
+schema "tenant2" {}
+table "events" {
+  schema = schema.tenant1
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+table "events" {
+  schema = schema.tenant2
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+materialized "mv" {
+  schema = schema.tenant1
+  to = table.events
+  as = "SELECT 1"
+}
+`), r2, nil)
+		require.ErrorContains(t, err, "ambiguous table reference")
+	})
 	t.Run("escaped table refs round-trip with string target", func(t *testing.T) {
 		r := evalRealm(t, `
 schema "s" {}

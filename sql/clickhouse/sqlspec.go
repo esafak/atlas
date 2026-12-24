@@ -231,8 +231,8 @@ func tableRefKeyOf(path []string) (tableRefKey, error) {
 	return key, nil
 }
 
-func resolveTableRefs(tables []*sqlspec.Table) (map[tableRefKey]tableRefTarget, error) {
-	refs := make(map[tableRefKey]tableRefTarget, len(tables))
+func resolveTableRefs(tables []*sqlspec.Table) (map[tableRefKey][]tableRefTarget, error) {
+	refs := make(map[tableRefKey][]tableRefTarget, len(tables))
 	for _, t := range tables {
 		sn, err := specutil.SchemaName(t.Schema)
 		if err != nil {
@@ -246,10 +246,7 @@ func resolveTableRefs(tables []*sqlspec.Table) (map[tableRefKey]tableRefTarget, 
 		if err != nil {
 			return nil, err
 		}
-		if _, dup := refs[k]; dup {
-			return nil, fmt.Errorf("duplicate table reference %q", t.Name)
-		}
-		refs[k] = tableRefTarget{schema: sn, name: t.Name}
+		refs[k] = append(refs[k], tableRefTarget{schema: sn, name: t.Name})
 	}
 	return refs, nil
 }
@@ -1033,7 +1030,7 @@ func convertKeyBlock(r *schemahcl.Resource, t *schema.Table) (*OrderBy, error) {
 	return ob, nil
 }
 
-func convertMaterializedAttrs(spec *materializedSpec, mv *MaterializedView, tableRefs map[tableRefKey]tableRefTarget) error {
+func convertMaterializedAttrs(spec *materializedSpec, mv *MaterializedView, tableRefs map[tableRefKey][]tableRefTarget) error {
 	sn := ""
 	if mv.Schema != nil {
 		sn = mv.Schema.Name
@@ -1056,10 +1053,15 @@ func convertMaterializedAttrs(spec *materializedSpec, mv *MaterializedView, tabl
 			if len(path[0].V) == 2 {
 				key = tableRefKey{qualifier: path[0].V[0], name: path[0].V[1]}
 			}
-			t, ok := tableRefs[key]
-			if !ok {
+			candidates := tableRefs[key]
+			switch len(candidates) {
+			case 0:
 				return fmt.Errorf("clickhouse: materialized %q to: table reference %q was not found", mv.Name, v)
+			case 1:
+			default:
+				return fmt.Errorf("clickhouse: materialized %q to: ambiguous table reference %q", mv.Name, v)
 			}
+			t := candidates[0]
 			if target, err = canonicalMVTargetParts([]string{t.schema, t.name}, sn); err != nil {
 				return fmt.Errorf("clickhouse: materialized %q to: %w", mv.Name, err)
 			}

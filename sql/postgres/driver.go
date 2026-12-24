@@ -357,10 +357,11 @@ func (*Driver) StmtBuilder(opts migrate.PlanOptions) *sqlx.Builder {
 func (*Driver) ScanStmts(input string) ([]*migrate.Stmt, error) {
 	return (&migrate.Scanner{
 		ScannerOptions: migrate.ScannerOptions{
-			MatchBegin:       true,
-			MatchBeginAtomic: true,
-			MatchDollarQuote: true,
-			EscapedStringExt: true,
+			MatchBegin:          true,
+			MatchBeginAtomic:    true,
+			MatchDollarQuote:    true,
+			EscapedStringExt:    true,
+			NestedBlockComments: true,
 		},
 	}).Scan(input)
 }
@@ -622,7 +623,6 @@ func (s *state) alterTableAttr(*sqlx.Builder, *schema.ModifyAttr) {
 	// unimplemented.
 }
 
-
 func (s *state) addObject(add *schema.AddObject) error {
 	switch o := add.O.(type) {
 	case *schema.EnumType:
@@ -661,7 +661,6 @@ func (s *state) modifyObject(modify *schema.ModifyObject) error {
 	}
 	return nil // unimplemented.
 }
-
 
 // RealmObjectDiff returns a changeset for migrating realm (database) objects
 // from one state to the other. For example, adding extensions or users.

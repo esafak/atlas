@@ -427,9 +427,11 @@ func parseMaterializedHeader(create string, row tableRow, mv *MaterializedView) 
 	}
 	target, ok, header, err := scanMaterializedHeader(create, sn)
 	if err != nil {
-		return fmt.Errorf("clickhouse: materialized view %q: %w", mv.Name, err)
-	}
-	if ok {
+		// Invalid metadata should not abort schema inspection. Fall back to the
+		// system.tables target columns and avoid scanning arbitrary DDL text
+		// (such as the SELECT body) for header attributes.
+		header = ""
+	} else if ok {
 		mv.To = target
 	}
 	if loc := reEngine.FindStringIndex(header); loc != nil {
@@ -489,6 +491,11 @@ func scanMaterializedHeader(create, schemaName string) (target string, hasTarget
 				return "", false, "", err
 			}
 			i = next
+		case c == '/' && i+1 < len(create) && create[i+1] == '/':
+			i += 2
+			for i < len(create) && create[i] != '\n' {
+				i++
+			}
 		case c == '-' && i+1 < len(create) && create[i+1] == '-':
 			i += 2
 			for i < len(create) && create[i] != '\n' {
@@ -532,8 +539,8 @@ func scanMaterializedHeader(create, schemaName string) (target string, hasTarget
 func skipMaterializedViewName(s string) (int, error) {
 	i := skipIdentSpaces(s, 0)
 	word, next := peekHeaderWord(s, i)
-	if !strings.EqualFold(word, "CREATE") {
-		return 0, fmt.Errorf("expected CREATE, got %q", word)
+	if !strings.EqualFold(word, "CREATE") && !strings.EqualFold(word, "ATTACH") {
+		return 0, fmt.Errorf("expected CREATE or ATTACH, got %q", word)
 	}
 	i = next
 	for {
