@@ -74,8 +74,7 @@ type (
 	}
 
 	lifetimeSpec struct {
-		Min   int        `spec:"min"`
-		Max   int        `spec:"max"`
+		schemahcl.DefaultExtension
 		Range *hcl.Range `spec:",range"`
 	}
 
@@ -205,9 +204,60 @@ func (c *Codec) EvalOptions(p *hclparse.Parser, v any, opts *schemahcl.EvalOptio
 	}
 }
 
+type (
+	// tableRefKey matches table references using the encoded components
+	// produced by schemahcl.Ref.Path for bracket-label references.
+	tableRefKey struct {
+		qualifier, name string
+	}
+	tableRefTarget struct {
+		schema, name string
+	}
+)
+
+func tableRefKeyOf(path []string) (tableRefKey, error) {
+	ref := schemahcl.BuildRef([]schemahcl.PathIndex{{T: "table", V: path}})
+	parsed, err := (&schemahcl.Ref{V: ref.V}).Path()
+	if err != nil {
+		return tableRefKey{}, err
+	}
+	if len(parsed) != 1 || len(parsed[0].V) < 1 || len(parsed[0].V) > 2 {
+		return tableRefKey{}, fmt.Errorf("invalid table reference path %q", path)
+	}
+	key := tableRefKey{name: parsed[0].V[len(parsed[0].V)-1]}
+	if len(parsed[0].V) == 2 {
+		key.qualifier = parsed[0].V[0]
+	}
+	return key, nil
+}
+
+func resolveTableRefs(tables []*sqlspec.Table) (map[tableRefKey][]tableRefTarget, error) {
+	refs := make(map[tableRefKey][]tableRefTarget, len(tables))
+	for _, t := range tables {
+		sn, err := specutil.SchemaName(t.Schema)
+		if err != nil {
+			return nil, err
+		}
+		path := []string{t.Name}
+		if t.Qualifier != "" {
+			path = []string{t.Qualifier, t.Name}
+		}
+		k, err := tableRefKeyOf(path)
+		if err != nil {
+			return nil, err
+		}
+		refs[k] = append(refs[k], tableRefTarget{schema: sn, name: t.Name})
+	}
+	return refs, nil
+}
+
 func (c *Codec) evalRealm(d *doc, r *schema.Realm) error {
 	if err := specutil.Scan(r, &specutil.ScanDoc{Schemas: d.Schemas, Tables: d.Tables}, &specutil.ScanFuncs{Table: convertTable}); err != nil {
 		return fmt.Errorf("clickhouse: failed converting to *schema.Realm: %w", err)
+	}
+	tableRefs, err := resolveTableRefs(d.Tables)
+	if err != nil {
+		return fmt.Errorf("clickhouse: failed resolving table references: %w", err)
 	}
 	// Apply schema-level attributes (engine, comment handled by specutil).
 	for _, ss := range d.Schemas {
@@ -244,7 +294,7 @@ func (c *Codec) evalRealm(d *doc, r *schema.Realm) error {
 			return err
 		}
 		mv := &MaterializedView{Name: ms.Name, Schema: s, Def: stripSchemaQualifier(strings.TrimSpace(ms.As), s.Name)}
-		if err := convertMaterializedAttrs(ms, mv); err != nil {
+		if err := convertMaterializedAttrs(ms, mv, tableRefs); err != nil {
 			return err
 		}
 		for _, cs := range ms.Columns {
@@ -310,12 +360,22 @@ func (c *Codec) MarshalSpec(v any) ([]byte, error) {
 		}
 	case *schema.Realm:
 		for _, s := range v.Schemas {
-			if err := c.marshalSchema(&d, s); err != nil {
+			if err := c.marshalSchemaSpec(&d, s); err != nil {
+				return nil, err
+			}
+		}
+		for _, s := range v.Schemas {
+			if err := c.marshalSchemaTables(&d, s); err != nil {
 				return nil, err
 			}
 		}
 		if len(d.Tables) > 0 {
 			if err := specutil.QualifyObjects(d.Tables); err != nil {
+				return nil, err
+			}
+		}
+		for _, s := range v.Schemas {
+			if err := c.marshalSchemaObjects(&d, s); err != nil {
 				return nil, err
 			}
 		}
@@ -341,6 +401,16 @@ func (c *Codec) MarshalSpec(v any) ([]byte, error) {
 }
 
 func (c *Codec) marshalSchema(d *doc, s *schema.Schema) error {
+	if err := c.marshalSchemaSpec(d, s); err != nil {
+		return err
+	}
+	if err := c.marshalSchemaTables(d, s); err != nil {
+		return err
+	}
+	return c.marshalSchemaObjects(d, s)
+}
+
+func (c *Codec) marshalSchemaSpec(d *doc, s *schema.Schema) error {
 	ss := &sqlspec.Schema{Name: s.Name}
 	if c, ok := attrOr[*schema.Comment](s.Attrs); ok && c.Text != "" {
 		ss.Extra.SetAttr(schemahcl.StringAttr("comment", c.Text))
@@ -357,6 +427,10 @@ func (c *Codec) marshalSchema(d *doc, s *schema.Schema) error {
 		}
 	}
 	d.Schemas = append(d.Schemas, ss)
+	return nil
+}
+
+func (c *Codec) marshalSchemaTables(d *doc, s *schema.Schema) error {
 	for _, t := range s.Tables {
 		ts, err := tableSpec(t)
 		if err != nil {
@@ -364,6 +438,10 @@ func (c *Codec) marshalSchema(d *doc, s *schema.Schema) error {
 		}
 		d.Tables = append(d.Tables, ts)
 	}
+	return nil
+}
+
+func (c *Codec) marshalSchemaObjects(d *doc, s *schema.Schema) error {
 	for _, o := range s.Objects {
 		switch o := o.(type) {
 		case *View:
@@ -382,11 +460,27 @@ func (c *Codec) marshalSchema(d *doc, s *schema.Schema) error {
 		case *MaterializedView:
 			ms := &materializedSpec{Name: o.Name, Schema: specutil.SchemaRef(s.Name), As: o.Def}
 			if o.To != "" {
-				if tbl, ok := s.Table(o.To); ok {
-					ref := schemahcl.BuildRef([]schemahcl.PathIndex{{T: "table", V: []string{tbl.Name}}})
-					ms.Extra.SetAttr(schemahcl.RefAttr("to", ref))
+				target, err := canonicalMVTarget(o.To, s.Name)
+				if err != nil {
+					return fmt.Errorf("clickhouse: materialized view %q target: %w", o.Name, err)
+				}
+				parts, err := splitQualifiedIdent(target)
+				if err != nil {
+					return fmt.Errorf("clickhouse: materialized view %q target: %w", o.Name, err)
+				}
+				if len(parts) == 1 {
+					path, ok, err := tableRefPath(d.Tables, s.Name, parts[0])
+					if err != nil {
+						return fmt.Errorf("clickhouse: materialized view %q target: %w", o.Name, err)
+					}
+					if ok && safeTableRefPath(path) {
+						ref := schemahcl.BuildRef([]schemahcl.PathIndex{{T: "table", V: path}})
+						ms.Extra.SetAttr(schemahcl.RefAttr("to", ref))
+					} else {
+						ms.Extra.SetAttr(schemahcl.StringAttr("to", target))
+					}
 				} else {
-					ms.Extra.SetAttr(schemahcl.StringAttr("to", o.To))
+					ms.Extra.SetAttr(schemahcl.StringAttr("to", target))
 				}
 			}
 			if o.Engine != "" {
@@ -417,6 +511,56 @@ func (c *Codec) marshalSchema(d *doc, s *schema.Schema) error {
 		}
 	}
 	return nil
+}
+
+func tableRefPath(tables []*sqlspec.Table, schemaName, tableName string) ([]string, bool, error) {
+	for _, t := range tables {
+		if t.Name != tableName {
+			continue
+		}
+		sn, err := specutil.SchemaName(t.Schema)
+		if err != nil {
+			return nil, false, err
+		}
+		if sn != schemaName {
+			continue
+		}
+		if t.Qualifier != "" {
+			return []string{t.Qualifier, t.Name}, true, nil
+		}
+		return []string{t.Name}, true, nil
+	}
+	return nil, false, nil
+}
+
+// safeTableRefPath reports whether path components can be represented as a
+// plain HCL reference without bracket-label escaping.
+func safeTableRefPath(path []string) bool {
+	if len(path) == 0 || len(path) > 2 {
+		return false
+	}
+	for _, p := range path {
+		if !simpleHCLIdent(p) {
+			return false
+		}
+	}
+	return true
+}
+
+func simpleHCLIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '_':
+		case i > 0 && c >= '0' && c <= '9':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func tableSpec(t *schema.Table) (*sqlspec.Table, error) {
@@ -886,24 +1030,49 @@ func convertKeyBlock(r *schemahcl.Resource, t *schema.Table) (*OrderBy, error) {
 	return ob, nil
 }
 
-func convertMaterializedAttrs(spec *materializedSpec, mv *MaterializedView) error {
+func convertMaterializedAttrs(spec *materializedSpec, mv *MaterializedView, tableRefs map[tableRefKey][]tableRefTarget) error {
+	sn := ""
+	if mv.Schema != nil {
+		sn = mv.Schema.Name
+	}
 	if attr, ok := spec.Attr("to"); ok {
-		var to string
+		var target string
 		if attr.IsRef() {
 			v, err := attr.Ref()
 			if err != nil {
 				return fmt.Errorf("clickhouse: materialized %q to: %w", mv.Name, err)
 			}
-			to = v
+			path, err := (&schemahcl.Ref{V: v}).Path()
+			if err != nil {
+				return fmt.Errorf("clickhouse: materialized %q to: %w", mv.Name, err)
+			}
+			if len(path) != 1 || path[0].T != "table" || len(path[0].V) < 1 || len(path[0].V) > 2 {
+				return fmt.Errorf("clickhouse: materialized %q to: reference %q must refer to a table", mv.Name, v)
+			}
+			key := tableRefKey{name: path[0].V[0]}
+			if len(path[0].V) == 2 {
+				key = tableRefKey{qualifier: path[0].V[0], name: path[0].V[1]}
+			}
+			candidates := tableRefs[key]
+			switch len(candidates) {
+			case 0:
+				return fmt.Errorf("clickhouse: materialized %q to: table reference %q was not found", mv.Name, v)
+			case 1:
+			default:
+				return fmt.Errorf("clickhouse: materialized %q to: ambiguous table reference %q", mv.Name, v)
+			}
+			t := candidates[0]
+			if target, err = canonicalMVTargetParts([]string{t.schema, t.name}, sn); err != nil {
+				return fmt.Errorf("clickhouse: materialized %q to: %w", mv.Name, err)
+			}
 		} else if s, err := attrString(attr); err == nil {
-			to = s
+			if target, err = canonicalMVTarget(s, sn); err != nil {
+				return fmt.Errorf("clickhouse: materialized %q to: %w", mv.Name, err)
+			}
 		} else {
 			return fmt.Errorf("clickhouse: materialized %q to: %w", mv.Name, err)
 		}
-		mv.To = strings.TrimPrefix(strings.TrimSpace(to), "$")
-		if i := strings.LastIndex(mv.To, "."); i >= 0 {
-			mv.To = strings.Trim(mv.To[i+1:], "[]\"")
-		}
+		mv.To = target
 	}
 	if attr, ok := spec.Attr("engine"); ok {
 		expr, err := attrExpr(attr)
@@ -988,7 +1157,30 @@ func convertDictionary(spec *dictionarySpec) (*Dictionary, error) {
 		d.Attributes = append(d.Attributes, a)
 	}
 	if spec.Lifetime != nil {
-		d.Lifetime = &Lifetime{Min: spec.Lifetime.Min, Max: spec.Lifetime.Max, SetMin: true, SetMax: true}
+		l := &Lifetime{}
+		if attr, ok := spec.Lifetime.Attr("min"); ok {
+			n, err := attr.Int()
+			if err != nil {
+				return nil, fmt.Errorf("clickhouse: dictionary %q lifetime min: %w", spec.Name, err)
+			}
+			l.Min, l.SetMin = n, true
+		}
+		if attr, ok := spec.Lifetime.Attr("max"); ok {
+			n, err := attr.Int()
+			if err != nil {
+				return nil, fmt.Errorf("clickhouse: dictionary %q lifetime max: %w", spec.Name, err)
+			}
+			l.Max, l.SetMax = n, true
+		}
+		switch {
+		case l.SetMin && !l.SetMax:
+			return nil, fmt.Errorf("clickhouse: dictionary %q lifetime: min requires max", spec.Name)
+		case l.SetMax && !l.SetMin:
+			// ClickHouse only accepts scalar or full MIN/MAX lifetime syntax;
+			// a max-only lifetime is normalized to MIN 0 MAX n.
+			l.Min = 0
+		}
+		d.Lifetime = l
 	}
 	return d, nil
 }
@@ -1039,7 +1231,26 @@ func dictionarySpecOf(d *Dictionary, schemaName string) (*dictionarySpec, error)
 		ds.Attributes = append(ds.Attributes, af)
 	}
 	if d.Lifetime != nil {
-		ds.Lifetime = &lifetimeSpec{Min: d.Lifetime.Min, Max: d.Lifetime.Max}
+		min, max, err := canonicalLifetime(d.Lifetime)
+		if err != nil {
+			return nil, fmt.Errorf("clickhouse: dictionary %q lifetime: %w", d.Name, err)
+		}
+		ls := &lifetimeSpec{}
+		switch {
+		case d.Lifetime.SetMin && d.Lifetime.SetMax:
+			ls.Extra.SetAttr(schemahcl.IntAttr("min", min))
+			ls.Extra.SetAttr(schemahcl.IntAttr("max", max))
+		case d.Lifetime.SetMax:
+			ls.Extra.SetAttr(schemahcl.IntAttr("max", max))
+		case d.Lifetime.SetMin:
+			// canonicalLifetime rejects min-only lifetimes above.
+			return nil, fmt.Errorf("clickhouse: dictionary %q lifetime: min requires max", d.Name)
+		case max != 0:
+			// Preserve the scalar effective bound for programmatic lifetimes
+			// without explicit presence flags.
+			ls.Extra.SetAttr(schemahcl.IntAttr("max", max))
+		}
+		ds.Lifetime = ls
 	}
 	return ds, nil
 }

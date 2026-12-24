@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 
-	"ariga.io/atlas/sql/clickhouse/internal/chparse"
 	"ariga.io/atlas/sql/internal/sqlx"
 	"ariga.io/atlas/sql/schema"
 )
@@ -112,9 +111,15 @@ func attrValue(has bool, f func() schema.Attr) schema.Attr {
 
 // SchemaObjectDiff implements sqlx.DiffDriver for ClickHouse objects.
 func (*diff) SchemaObjectDiff(from, to *schema.Schema, _ *schema.DiffOptions) ([]schema.Change, error) {
-	type key struct {
-		kind, name string
-	}
+	type (
+		key struct {
+			kind, name string
+		}
+		objectEntry struct {
+			key key
+			obj schema.Object
+		}
+	)
 	keyOf := func(o schema.Object) (key, error) {
 		switch o := o.(type) {
 		case *View:
@@ -129,26 +134,35 @@ func (*diff) SchemaObjectDiff(from, to *schema.Schema, _ *schema.DiffOptions) ([
 			return key{}, fmt.Errorf("clickhouse: unsupported object type %T", o)
 		}
 	}
-	fromObjs := make(map[key]schema.Object, len(from.Objects))
-	for _, o := range from.Objects {
-		k, err := keyOf(o)
-		if err != nil {
-			return nil, err
+	buildEntries := func(objects []schema.Object) ([]objectEntry, map[key]schema.Object, error) {
+		entries := make([]objectEntry, 0, len(objects))
+		byKey := make(map[key]schema.Object, len(objects))
+		for _, o := range objects {
+			k, err := keyOf(o)
+			if err != nil {
+				return nil, nil, err
+			}
+			if _, dup := byKey[k]; dup {
+				return nil, nil, fmt.Errorf("clickhouse: duplicate object %s %q", k.kind, k.name)
+			}
+			byKey[k] = o
+			entries = append(entries, objectEntry{key: k, obj: o})
 		}
-		fromObjs[k] = o
+		return entries, byKey, nil
 	}
-	toObjs := make(map[key]schema.Object, len(to.Objects))
-	for _, o := range to.Objects {
-		k, err := keyOf(o)
-		if err != nil {
-			return nil, err
-		}
-		toObjs[k] = o
+	fromEntries, fromObjs, err := buildEntries(from.Objects)
+	if err != nil {
+		return nil, err
+	}
+	toEntries, toObjs, err := buildEntries(to.Objects)
+	if err != nil {
+		return nil, err
 	}
 	var changes []schema.Change
 	// Unsupported objects are preserved-but-untouchable: identical
 	// definitions are equal; any other difference (including omission) errors.
-	for k, o := range fromObjs {
+	for _, entry := range fromEntries {
+		k, o := entry.key, entry.obj
 		if u, ok := o.(*UnsupportedObject); ok {
 			other, exists := toObjs[k]
 			if !exists {
@@ -172,7 +186,8 @@ func (*diff) SchemaObjectDiff(from, to *schema.Schema, _ *schema.DiffOptions) ([
 			changes = append(changes, &schema.ModifyObject{From: o, To: other})
 		}
 	}
-	for k, o := range toObjs {
+	for _, entry := range toEntries {
+		k, o := entry.key, entry.obj
 		if u, unsupported := o.(*UnsupportedObject); unsupported {
 			if f, ok := fromObjs[k]; ok {
 				if fu, ok := f.(*UnsupportedObject); ok && unsupportedEqual(fu, u) {
@@ -208,7 +223,7 @@ func objectsEqual(a, b schema.Object) bool {
 			return false
 		}
 		return normalizeExpr(a.Def) == normalizeExpr(b.Def) &&
-			normalizeRefName(a.To) == normalizeRefName(b.To) &&
+			mvTargetEqual(a, b) &&
 			normalizeExpr(a.Engine) == normalizeExpr(b.Engine) &&
 			a.Populate == b.Populate &&
 			commentOf(a.Attrs) == commentOf(b.Attrs)
@@ -221,7 +236,7 @@ func objectsEqual(a, b schema.Object) bool {
 			normalizeExpr(a.Layout) == normalizeExpr(b.Layout) &&
 			reflect.DeepEqual(a.Keys, b.Keys) &&
 			reflect.DeepEqual(a.Attributes, b.Attributes) &&
-			reflect.DeepEqual(a.Lifetime, b.Lifetime) &&
+			lifetimesEqual(a.Lifetime, b.Lifetime) &&
 			reflect.DeepEqual(normalizeSettings(a.Settings), normalizeSettings(b.Settings)) &&
 			commentOf(a.Attrs) == commentOf(b.Attrs)
 	default:
@@ -229,15 +244,28 @@ func objectsEqual(a, b schema.Object) bool {
 	}
 }
 
-func normalizeRefName(s string) string {
-	s = strings.TrimSpace(s)
-	s = strings.TrimPrefix(s, "$")
-	parts := strings.Split(s, ".")
-	if len(parts) > 0 {
-		s = parts[len(parts)-1]
+func mvTargetEqual(a, b *MaterializedView) bool {
+	sn := func(mv *MaterializedView) string {
+		if mv.Schema != nil {
+			return mv.Schema.Name
+		}
+		return ""
 	}
-	s = chparse.UnquoteIdent(s)
-	return strings.Trim(s, "[]\"")
+	at, aerr := canonicalMVTarget(a.To, sn(a))
+	bt, berr := canonicalMVTarget(b.To, sn(b))
+	if aerr != nil || berr != nil {
+		return strings.TrimSpace(a.To) == strings.TrimSpace(b.To)
+	}
+	return at == bt
+}
+
+func lifetimesEqual(a, b *Lifetime) bool {
+	amin, amax, aerr := canonicalLifetime(a)
+	bmin, bmax, berr := canonicalLifetime(b)
+	if aerr != nil || berr != nil {
+		return reflect.DeepEqual(a, b)
+	}
+	return amin == bmin && amax == bmax
 }
 
 func commentOf(attrs []schema.Attr) string {
@@ -563,16 +591,24 @@ func (*diff) TableAttrDiff(from, to *schema.Table, _ *schema.DiffOptions) ([]sch
 		return !reflect.DeepEqual(fSet.Values, tSet.Values)
 	})
 	// Checks.
-	fromChecks := make(map[string]*schema.Check)
-	for _, c := range from.Checks() {
-		fromChecks[c.Name] = c
+	fromChecks := from.Checks()
+	fromChecksByName := make(map[string]*schema.Check, len(fromChecks))
+	for _, c := range fromChecks {
+		if _, dup := fromChecksByName[c.Name]; dup {
+			return nil, fmt.Errorf("clickhouse: duplicate check %q", c.Name)
+		}
+		fromChecksByName[c.Name] = c
 	}
-	toChecks := make(map[string]*schema.Check)
-	for _, c := range to.Checks() {
-		toChecks[c.Name] = c
+	toChecks := to.Checks()
+	toChecksByName := make(map[string]*schema.Check, len(toChecks))
+	for _, c := range toChecks {
+		if _, dup := toChecksByName[c.Name]; dup {
+			return nil, fmt.Errorf("clickhouse: duplicate check %q", c.Name)
+		}
+		toChecksByName[c.Name] = c
 	}
-	for name, c := range fromChecks {
-		tc, ok := toChecks[name]
+	for _, c := range fromChecks {
+		tc, ok := toChecksByName[c.Name]
 		if !ok {
 			changes = append(changes, &schema.DropCheck{C: c})
 			continue
@@ -581,26 +617,35 @@ func (*diff) TableAttrDiff(from, to *schema.Table, _ *schema.DiffOptions) ([]sch
 			changes = append(changes, &schema.ModifyCheck{From: c, To: tc, Change: schema.ChangeAttr})
 		}
 	}
-	for name, c := range toChecks {
-		if _, ok := fromChecks[name]; !ok {
+	for _, c := range toChecks {
+		if _, ok := fromChecksByName[c.Name]; !ok {
 			changes = append(changes, &schema.AddCheck{C: c})
 		}
 	}
 	// Projections.
+	var fromProjList, toProjList []*Projection
 	fromProj := make(map[string]*Projection)
 	for _, a := range from.Attrs {
 		if p, ok := a.(*Projection); ok {
+			if _, dup := fromProj[p.Name]; dup {
+				return nil, fmt.Errorf("clickhouse: duplicate projection %q", p.Name)
+			}
 			fromProj[p.Name] = p
+			fromProjList = append(fromProjList, p)
 		}
 	}
 	toProj := make(map[string]*Projection)
 	for _, a := range to.Attrs {
 		if p, ok := a.(*Projection); ok {
+			if _, dup := toProj[p.Name]; dup {
+				return nil, fmt.Errorf("clickhouse: duplicate projection %q", p.Name)
+			}
 			toProj[p.Name] = p
+			toProjList = append(toProjList, p)
 		}
 	}
-	for name, p := range fromProj {
-		tp, ok := toProj[name]
+	for _, p := range fromProjList {
+		tp, ok := toProj[p.Name]
 		if !ok {
 			changes = append(changes, &DropProjection{T: to, P: p})
 			continue
@@ -609,8 +654,8 @@ func (*diff) TableAttrDiff(from, to *schema.Table, _ *schema.DiffOptions) ([]sch
 			changes = append(changes, &ModifyProjection{T: to, From: p, To: tp})
 		}
 	}
-	for name, p := range toProj {
-		if _, ok := fromProj[name]; !ok {
+	for _, p := range toProjList {
+		if _, ok := fromProj[p.Name]; !ok {
 			changes = append(changes, &AddProjection{T: to, P: p})
 		}
 	}

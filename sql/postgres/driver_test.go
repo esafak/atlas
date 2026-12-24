@@ -18,6 +18,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDriver_ScanStmtsNestedBlockComments(t *testing.T) {
+	stmts, err := (&Driver{}).ScanStmts("SELECT 1 /* outer /* inner */ ; SELECT 2 */; SELECT 3;")
+	require.NoError(t, err)
+	require.Len(t, stmts, 2)
+	require.Equal(t, "SELECT 1 /* outer /* inner */ ; SELECT 2 */;", stmts[0].Text)
+	require.Equal(t, "SELECT 3;", stmts[1].Text)
+}
+
 func TestDriver_LockAcquired(t *testing.T) {
 	db, m, err := sqlmock.New()
 	require.NoError(t, err)

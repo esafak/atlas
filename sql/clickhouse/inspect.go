@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"ariga.io/atlas/sql/clickhouse/internal/chparse"
 	"ariga.io/atlas/sql/clickhouse/internal/chversion"
@@ -225,9 +227,8 @@ func (i *inspect) addTable(s *schema.Schema, row tableRow) error {
 			mv.Def = sqlAfterTopLevel(row.create, "AS")
 		}
 		mv.Def = stripSchemaQualifier(strings.TrimSpace(mv.Def), s.Name)
-		parseMaterializedHeader(row.create, row, mv)
-		if mv.To != "" && s.Name != "" {
-			mv.To = strings.TrimPrefix(mv.To, s.Name+".")
+		if err := parseMaterializedHeader(row.create, row, mv); err != nil {
+			return err
 		}
 		if row.comment != "" {
 			mv.AddAttrs(&schema.Comment{Text: row.comment})
@@ -416,17 +417,22 @@ func joinParts(parts []string) string {
 }
 
 var (
-	reTo     = regexp.MustCompile(`(?i)\bTO\s+((?:` + "`[^`]+`" + `|"[^"]+"|[\w$]+)(?:\.(?:` + "`[^`]+`" + `|"[^"]+"|[\w$]+))?)`)
 	reEngine = regexp.MustCompile(`(?i)\bENGINE\s*=\s*`)
 )
 
-func parseMaterializedHeader(create string, row tableRow, mv *MaterializedView) {
-	header := create
-	if idx := chparse.FindTopLevelKeyword(create, "AS"); idx >= 0 {
-		header = create[:idx]
+func parseMaterializedHeader(create string, row tableRow, mv *MaterializedView) error {
+	sn := ""
+	if mv.Schema != nil {
+		sn = mv.Schema.Name
 	}
-	if m := reTo.FindStringSubmatch(header); len(m) == 2 {
-		mv.To = strings.TrimSpace(m[1])
+	target, ok, header, err := scanMaterializedHeader(create, sn)
+	if err != nil {
+		// Invalid metadata should not abort schema inspection. Fall back to the
+		// system.tables target columns and avoid scanning arbitrary DDL text
+		// (such as the SELECT body) for header attributes.
+		header = ""
+	} else if ok {
+		mv.To = target
 	}
 	if loc := reEngine.FindStringIndex(header); loc != nil {
 		// Engine expression runs until POPULATE/TO/comment/end of header.
@@ -440,12 +446,211 @@ func parseMaterializedHeader(create string, row tableRow, mv *MaterializedView) 
 	}
 	mv.Populate = regexp.MustCompile(`(?i)\bPOPULATE\b`).MatchString(header)
 	if mv.To == "" && row.targetT != "" && !strings.HasPrefix(row.targetT, ".inner") {
+		parts := []string{row.targetT}
 		if row.targetDB != "" {
-			mv.To = row.targetDB + "." + row.targetT
-		} else {
-			mv.To = row.targetT
+			parts = []string{row.targetDB, row.targetT}
+		}
+		target, err := canonicalMVTargetParts(parts, sn)
+		if err != nil {
+			return fmt.Errorf("clickhouse: materialized view %q target: %w", mv.Name, err)
+		}
+		mv.To = target
+	}
+	return nil
+}
+
+// scanMaterializedHeader scans a CREATE MATERIALIZED VIEW statement up to the
+// top-level AS query delimiter, consuming the view name and any TO target
+// before checking for clause keywords so names such as demo.as and demo.to or
+// targets such as other.as are not mistaken for delimiters.
+func scanMaterializedHeader(create, schemaName string) (target string, hasTarget bool, header string, err error) {
+	i, err := skipMaterializedViewName(create)
+	if err != nil {
+		return "", false, "", err
+	}
+	depth := 0
+	header = create
+	for i < len(create) {
+		c := create[i]
+		switch {
+		case c == '\'':
+			next, err := skipSingleQuoted(create, i)
+			if err != nil {
+				return "", false, "", err
+			}
+			i = next
+		case c == '`' || c == '"':
+			_, next, err := parseQuotedIdentAt(create, i)
+			if err != nil {
+				return "", false, "", err
+			}
+			i = next
+		case c == '/' && i+1 < len(create) && create[i+1] == '*':
+			next, err := skipBlockComment(create, i)
+			if err != nil {
+				return "", false, "", err
+			}
+			i = next
+		case c == '/' && i+1 < len(create) && create[i+1] == '/':
+			i += 2
+			for i < len(create) && create[i] != '\n' {
+				i++
+			}
+		case c == '-' && i+1 < len(create) && create[i+1] == '-':
+			i += 2
+			for i < len(create) && create[i] != '\n' {
+				i++
+			}
+		case c == '#':
+			i++
+			for i < len(create) && create[i] != '\n' {
+				i++
+			}
+		case c == '(':
+			depth++
+			i++
+		case c == ')':
+			if depth > 0 {
+				depth--
+			}
+			i++
+		case depth == 0 && !hasTarget && isTopLevelKeywordAt(create, i, "TO"):
+			rest := create[i+len("TO"):]
+			parts, remaining, err := parseQualifiedIdentPrefix(rest)
+			if err != nil {
+				return "", false, "", fmt.Errorf("parsing TO target: %w", err)
+			}
+			if target, err = canonicalMVTargetParts(parts, schemaName); err != nil {
+				return "", false, "", fmt.Errorf("parsing TO target: %w", err)
+			}
+			hasTarget = true
+			i += len("TO") + len(rest) - len(remaining)
+		case depth == 0 && isTopLevelKeywordAt(create, i, "AS"):
+			return target, hasTarget, create[:i], nil
+		default:
+			i++
 		}
 	}
+	return target, hasTarget, header, nil
+}
+
+// skipMaterializedViewName consumes the CREATE MATERIALIZED VIEW declaration
+// through the qualified view name, returning the index of the remaining text.
+func skipMaterializedViewName(s string) (int, error) {
+	i := skipIdentSpaces(s, 0)
+	word, next := peekHeaderWord(s, i)
+	if !strings.EqualFold(word, "CREATE") && !strings.EqualFold(word, "ATTACH") {
+		return 0, fmt.Errorf("expected CREATE or ATTACH, got %q", word)
+	}
+	i = next
+	for {
+		word, next = peekHeaderWord(s, i)
+		switch {
+		case strings.EqualFold(word, "OR"), strings.EqualFold(word, "REPLACE"), strings.EqualFold(word, "TEMPORARY"):
+			i = next
+		case strings.EqualFold(word, "MATERIALIZED"):
+			w, n := peekHeaderWord(s, next)
+			if !strings.EqualFold(w, "VIEW") {
+				return 0, fmt.Errorf("expected VIEW after MATERIALIZED, got %q", w)
+			}
+			i = n
+			goto name
+		default:
+			return 0, fmt.Errorf("expected MATERIALIZED VIEW, got %q", word)
+		}
+	}
+name:
+	word, next = peekHeaderWord(s, i)
+	if strings.EqualFold(word, "IF") {
+		w, n := peekHeaderWord(s, next)
+		if strings.EqualFold(w, "NOT") {
+			w, n = peekHeaderWord(s, n)
+			if !strings.EqualFold(w, "EXISTS") {
+				return 0, fmt.Errorf("expected EXISTS after IF NOT, got %q", w)
+			}
+			i = n
+		}
+	}
+	i = skipIdentSpaces(s, i)
+	_, rest, err := parseQualifiedIdentPrefix(s[i:])
+	if err != nil {
+		return 0, fmt.Errorf("parsing materialized view name: %w", err)
+	}
+	return i + len(s[i:]) - len(rest), nil
+}
+
+func peekHeaderWord(s string, i int) (string, int) {
+	i = skipIdentSpaces(s, i)
+	start := i
+	for i < len(s) {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$') {
+			break
+		}
+		i += size
+	}
+	return s[start:i], i
+}
+
+func isTopLevelKeywordAt(s string, i int, keyword string) bool {
+	if len(s)-i < len(keyword) || !strings.EqualFold(s[i:i+len(keyword)], keyword) {
+		return false
+	}
+	if i > 0 && isIdentRuneBefore(s, i) {
+		return false
+	}
+	if i+len(keyword) < len(s) && isIdentRuneAt(s, i+len(keyword)) {
+		return false
+	}
+	return true
+}
+
+func isIdentRuneBefore(s string, i int) bool {
+	r, _ := utf8.DecodeLastRuneInString(s[:i])
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$'
+}
+
+func isIdentRuneAt(s string, i int) bool {
+	r, _ := utf8.DecodeRuneInString(s[i:])
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '$'
+}
+
+func skipSingleQuoted(s string, i int) (int, error) {
+	for j := i + 1; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			if j+1 < len(s) {
+				j++
+			}
+		case '\'':
+			if j+1 < len(s) && s[j+1] == '\'' {
+				j++
+				continue
+			}
+			return j + 1, nil
+		}
+	}
+	return i, fmt.Errorf("unterminated string")
+}
+
+func skipBlockComment(s string, i int) (int, error) {
+	depth, j := 1, i+2
+	for j+1 < len(s) {
+		switch {
+		case strings.HasPrefix(s[j:], "/*"):
+			depth++
+			j += 2
+		case strings.HasPrefix(s[j:], "*/"):
+			depth--
+			j += 2
+			if depth == 0 {
+				return j, nil
+			}
+		default:
+			j++
+		}
+	}
+	return i, fmt.Errorf("unterminated block comment")
 }
 
 func sqlAfterTopLevel(create, keyword string) string {

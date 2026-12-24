@@ -5,6 +5,7 @@
 package clickhouse
 
 import (
+	"fmt"
 	"testing"
 
 	"ariga.io/atlas/sql/internal/sqlx"
@@ -163,6 +164,274 @@ func TestCodecEvalAndMarshal(t *testing.T) {
 	require.Len(t, r2.Schemas, 1)
 	require.Len(t, r2.Schemas[0].Tables, 1)
 	require.Len(t, r2.Schemas[0].Objects, 3)
+}
+
+func TestMaterializedViewTargetsHCL(t *testing.T) {
+	t.Run("local and cross-database targets round-trip", func(t *testing.T) {
+		r := evalRealm(t, `
+schema "demo" {}
+table "users" {
+  schema = schema.demo
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+materialized "mv_local" {
+  schema = schema.demo
+  to = table.users
+  as = "SELECT id FROM users"
+}
+materialized "mv_remote_ref" {
+  schema = schema.demo
+  to = "other.users"
+  as = "SELECT id FROM other.users"
+}
+`)
+		s := r.Schemas[0]
+		require.Len(t, s.Objects, 2)
+		local, ok := s.Objects[0].(*MaterializedView)
+		require.True(t, ok)
+		remote, ok := s.Objects[1].(*MaterializedView)
+		require.True(t, ok)
+		require.Equal(t, "users", local.To)
+		require.Equal(t, "other.users", remote.To)
+
+		out, err := MarshalHCL(r)
+		require.NoError(t, err)
+		require.Contains(t, string(out), `"other.users"`)
+		r2 := &schema.Realm{}
+		require.NoError(t, EvalHCLBytes(out, r2, nil))
+		require.Empty(t, diffSchemas(t, r, r2))
+	})
+	t.Run("qualified table references preserve schema", func(t *testing.T) {
+		r := evalRealm(t, `
+schema "demo" {}
+schema "other" {}
+table "demo" "users" {
+  schema = schema.demo
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+table "other" "users" {
+  schema = schema.other
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+materialized "mv_local" {
+  schema = schema.demo
+  to = table.demo.users
+  as = "SELECT id FROM demo.users"
+}
+materialized "mv_remote" {
+  schema = schema.demo
+  to = table.other.users
+  as = "SELECT id FROM other.users"
+}
+`)
+		s := r.Schemas[0]
+		require.Len(t, s.Objects, 2)
+		local, ok := s.Objects[0].(*MaterializedView)
+		require.True(t, ok)
+		remote, ok := s.Objects[1].(*MaterializedView)
+		require.True(t, ok)
+		require.Equal(t, "users", local.To)
+		require.Equal(t, "other.users", remote.To)
+
+		// Marshal must emit a qualified ref for the local target because
+		// duplicate table names forced table declarations to be qualified.
+		out, err := MarshalHCL(r)
+		require.NoError(t, err)
+		require.Contains(t, string(out), "table.demo.users")
+		require.Contains(t, string(out), `"other.users"`)
+		r2 := &schema.Realm{}
+		require.NoError(t, EvalHCLBytes(out, r2, nil))
+		changes, err := (&sqlx.Diff{DiffDriver: &diff{conn: &conn{}}}).RealmDiff(r, r2)
+		require.NoError(t, err)
+		require.Empty(t, changes)
+	})
+	t.Run("duplicate unqualified tables tolerated unless referenced", func(t *testing.T) {
+		r := evalRealm(t, `
+schema "tenant1" {}
+schema "tenant2" {}
+table "events" {
+  schema = schema.tenant1
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+table "events" {
+  schema = schema.tenant2
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+materialized "mv_copy" {
+  schema = schema.tenant1
+  to = "tenant2.events"
+  as = "SELECT 1"
+}
+`)
+		require.Len(t, r.Schemas, 2)
+		for _, s := range r.Schemas {
+			_, ok := s.Table("events")
+			require.True(t, ok, "schema %q missing events table", s.Name)
+		}
+		r2 := &schema.Realm{}
+		err := EvalHCLBytes([]byte(`
+schema "tenant1" {}
+schema "tenant2" {}
+table "events" {
+  schema = schema.tenant1
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+table "events" {
+  schema = schema.tenant2
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+materialized "mv" {
+  schema = schema.tenant1
+  to = table.events
+  as = "SELECT 1"
+}
+`), r2, nil)
+		require.ErrorContains(t, err, "ambiguous table reference")
+	})
+	t.Run("escaped table refs round-trip with string target", func(t *testing.T) {
+		r := evalRealm(t, `
+schema "s" {}
+table "a\\b" {
+  schema = schema.s
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+materialized "mv" {
+  schema = schema.s
+  to = table["a\\b"]
+  as = "SELECT 1"
+}
+`)
+		mv, ok := r.Schemas[0].Objects[0].(*MaterializedView)
+		require.True(t, ok)
+		want, err := canonicalMVTargetParts([]string{`a\b`}, "s")
+		require.NoError(t, err)
+		require.Equal(t, want, mv.To)
+
+		out, err := MarshalHCL(r)
+		require.NoError(t, err)
+		require.NotContains(t, string(out), "table[")
+		r2 := &schema.Realm{}
+		require.NoError(t, EvalHCLBytes(out, r2, nil))
+		mv2, ok := r2.Schemas[0].Objects[0].(*MaterializedView)
+		require.True(t, ok)
+		require.Equal(t, want, mv2.To)
+		changes, err := (&sqlx.Diff{DiffDriver: &diff{conn: &conn{}}}).RealmDiff(r, r2)
+		require.NoError(t, err)
+		require.Empty(t, changes)
+	})
+	t.Run("unqualified ref resolves to declared table schema", func(t *testing.T) {
+		r := evalRealm(t, `
+schema "demo" {}
+schema "other" {}
+table "users" {
+  schema = schema.other
+  engine = MergeTree
+  column "id" { type = UInt64 }
+  sort { columns = [column.id] }
+}
+materialized "mv_remote" {
+  schema = schema.demo
+  to = table.users
+  as = "SELECT id FROM other.users"
+}
+`)
+		mv, ok := r.Schemas[0].Objects[0].(*MaterializedView)
+		require.True(t, ok)
+		require.Equal(t, "other.users", mv.To)
+	})
+}
+
+func TestDictionaryLifetimeHCL(t *testing.T) {
+	const base = `
+schema "s" {}
+dictionary "d" {
+  schema = schema.s
+  source = sql("CLICKHOUSE(TABLE 'users')")
+  layout = sql("HASH()")
+  key "id" { type = UInt64 }
+  attribute "name" { type = String }
+%s
+}`
+	dictOf := func(block string) *Dictionary {
+		r := evalRealm(t, fmt.Sprintf(base, block))
+		d, ok := r.Schemas[0].Objects[0].(*Dictionary)
+		require.True(t, ok)
+		return d
+	}
+	t.Run("max only normalized and round-trips optionality", func(t *testing.T) {
+		d := dictOf("  lifetime {\n    max = 300\n  }")
+		require.NotNil(t, d.Lifetime)
+		require.Equal(t, 0, d.Lifetime.Min)
+		require.Equal(t, 300, d.Lifetime.Max)
+		require.False(t, d.Lifetime.SetMin)
+		require.True(t, d.Lifetime.SetMax)
+		s := schema.New("s")
+		s.AddObjects(d)
+		out, err := MarshalHCL(schema.NewRealm(s))
+		require.NoError(t, err)
+		require.Contains(t, string(out), "max = 300")
+		require.NotContains(t, string(out), "min = ")
+		r2 := &schema.Realm{}
+		require.NoError(t, EvalHCLBytes(out, r2, nil))
+		d2, ok := r2.Schemas[0].Objects[0].(*Dictionary)
+		require.True(t, ok)
+		require.True(t, objectsEqual(d, d2))
+	})
+	t.Run("empty block equals zero", func(t *testing.T) {
+		d := dictOf("  lifetime {}")
+		require.NotNil(t, d.Lifetime)
+		omitted := dictOf("")
+		require.Equal(t, 0, d.Lifetime.Min)
+		require.Equal(t, 0, d.Lifetime.Max)
+		require.False(t, d.Lifetime.SetMin)
+		require.False(t, d.Lifetime.SetMax)
+		require.True(t, objectsEqual(omitted, d))
+		s := schema.New("s")
+		s.AddObjects(d)
+		out, err := MarshalHCL(schema.NewRealm(s))
+		require.NoError(t, err)
+		r2 := &schema.Realm{}
+		require.NoError(t, EvalHCLBytes(out, r2, nil))
+		d2, ok := r2.Schemas[0].Objects[0].(*Dictionary)
+		require.True(t, ok)
+		require.True(t, objectsEqual(d, d2))
+	})
+	t.Run("programmatic unflagged lifetime marshals effective scalar bounds", func(t *testing.T) {
+		d := dictOf("")
+		d.Lifetime = &Lifetime{Min: 10, Max: 300}
+		s := schema.New("s")
+		s.AddObjects(d)
+		out, err := MarshalHCL(schema.NewRealm(s))
+		require.NoError(t, err)
+		require.Contains(t, string(out), "max = 300")
+		require.NotContains(t, string(out), "min = ")
+		r2 := &schema.Realm{}
+		require.NoError(t, EvalHCLBytes(out, r2, nil))
+		d2, ok := r2.Schemas[0].Objects[0].(*Dictionary)
+		require.True(t, ok)
+		require.True(t, objectsEqual(d, d2))
+	})
+	t.Run("min only rejected", func(t *testing.T) {
+		r := &schema.Realm{}
+		err := EvalHCLBytes([]byte(fmt.Sprintf(base, "  lifetime {\n    min = 300\n  }")), r, nil)
+		require.ErrorContains(t, err, "min requires max")
+	})
 }
 
 func TestCodecRejectsUnsupportedEngines(t *testing.T) {

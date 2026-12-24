@@ -5,6 +5,7 @@
 package clickhouse
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -403,6 +404,189 @@ dictionary "user_names" {
 	toU2.Schemas[0].AddObjects(&UnsupportedObject{Name: "dist", SchemaName: "s", Kind: "table", Engine: "Distributed", Create: u.Create + " /* changed */"})
 	_, err = (&sqlx.Diff{DiffDriver: &diff{conn: &conn{}}}).SchemaDiff(fromU.Schemas[0], toU2.Schemas[0])
 	require.ErrorContains(t, err, "cannot be modified")
+}
+
+func TestSchemaObjectDiffDeterminism(t *testing.T) {
+	from, to := schema.New("s"), schema.New("s")
+	from.AddObjects(
+		&View{Name: "v2", Schema: from, Def: "SELECT 2"},
+		&View{Name: "v1", Schema: from, Def: "SELECT 1"},
+		&View{Name: "v3", Schema: from, Def: "SELECT 3"},
+	)
+	to.AddObjects(
+		&View{Name: "v1", Schema: to, Def: "SELECT 10"},
+		&View{Name: "v2", Schema: to, Def: "SELECT 2"},
+		&View{Name: "v5", Schema: to, Def: "SELECT 5"},
+	)
+	want := []string{"modify:v1", "drop:v3", "add:v5"}
+	d := &diff{}
+	for i := 0; i < 50; i++ {
+		changes, err := d.SchemaObjectDiff(from, to, nil)
+		require.NoError(t, err)
+		got := make([]string, 0, len(changes))
+		for _, c := range changes {
+			switch c := c.(type) {
+			case *schema.ModifyObject:
+				got = append(got, "modify:"+c.From.(*View).Name)
+			case *schema.DropObject:
+				got = append(got, "drop:"+c.O.(*View).Name)
+			case *schema.AddObject:
+				got = append(got, "add:"+c.O.(*View).Name)
+			}
+		}
+		require.Equal(t, want, got)
+	}
+	// Duplicate object keys are rejected instead of silently overwritten.
+	dup := schema.New("s")
+	dup.AddObjects(
+		&View{Name: "v", Schema: dup, Def: "SELECT 1"},
+		&View{Name: "v", Schema: dup, Def: "SELECT 2"},
+	)
+	_, err := d.SchemaObjectDiff(dup, schema.New("s"), nil)
+	require.ErrorContains(t, err, `duplicate object view "v"`)
+}
+
+func TestTableAttrDiffDeterministic(t *testing.T) {
+	from, to := &schema.Table{Name: "t"}, &schema.Table{Name: "t"}
+	from.AddChecks(
+		&schema.Check{Name: "c_mod", Expr: "a > 0"},
+		&schema.Check{Name: "c_drop", Expr: "b > 0"},
+	)
+	from.AddAttrs(
+		&Projection{Name: "p_mod", Query: "SELECT a ORDER BY a"},
+		&Projection{Name: "p_drop", Query: "SELECT b ORDER BY b"},
+	)
+	to.AddChecks(
+		&schema.Check{Name: "c_add", Expr: "c > 0"},
+		&schema.Check{Name: "c_mod", Expr: "a > 1"},
+	)
+	to.AddAttrs(
+		&Projection{Name: "p_add", Query: "SELECT c ORDER BY c"},
+		&Projection{Name: "p_mod", Query: "SELECT a ORDER BY a, 1"},
+	)
+	want := []string{
+		"ModifyCheck:c_mod",
+		"DropCheck:c_drop",
+		"AddCheck:c_add",
+		"ModifyProjection:p_mod",
+		"DropProjection:p_drop",
+		"AddProjection:p_add",
+	}
+	d := &diff{}
+	for i := 0; i < 50; i++ {
+		changes, err := d.TableAttrDiff(from, to, nil)
+		require.NoError(t, err)
+		got := make([]string, 0, len(changes))
+		for _, c := range changes {
+			switch c := c.(type) {
+			case *schema.ModifyCheck:
+				got = append(got, "ModifyCheck:"+c.From.Name)
+			case *schema.DropCheck:
+				got = append(got, "DropCheck:"+c.C.Name)
+			case *schema.AddCheck:
+				got = append(got, "AddCheck:"+c.C.Name)
+			case *ModifyProjection:
+				got = append(got, "ModifyProjection:"+c.From.Name)
+			case *DropProjection:
+				got = append(got, "DropProjection:"+c.P.Name)
+			case *AddProjection:
+				got = append(got, "AddProjection:"+c.P.Name)
+			}
+		}
+		require.Equal(t, want, got)
+	}
+	// Duplicate check and projection names are rejected explicitly.
+	dupChecks := &schema.Table{Name: "t"}
+	dupChecks.AddChecks(
+		&schema.Check{Name: "c", Expr: "a > 0"},
+		&schema.Check{Name: "c", Expr: "b > 0"},
+	)
+	_, err := d.TableAttrDiff(dupChecks, &schema.Table{Name: "t"}, nil)
+	require.ErrorContains(t, err, `duplicate check "c"`)
+	dupProj := &schema.Table{Name: "t"}
+	dupProj.AddAttrs(
+		&Projection{Name: "p", Query: "SELECT 1"},
+		&Projection{Name: "p", Query: "SELECT 2"},
+	)
+	_, err = d.TableAttrDiff(dupProj, &schema.Table{Name: "t"}, nil)
+	require.ErrorContains(t, err, `duplicate projection "p"`)
+}
+
+func TestDiffMaterializedViewTarget(t *testing.T) {
+	s := schema.New("s")
+	local := &MaterializedView{Name: "mv", Schema: s, To: "users", Def: "SELECT 1"}
+	qualified := &MaterializedView{Name: "mv", Schema: s, To: "`s`.`users`", Def: "SELECT 1"}
+	require.True(t, objectsEqual(local, qualified))
+	remote := &MaterializedView{Name: "mv", Schema: s, To: "other.users", Def: "SELECT 1"}
+	require.False(t, objectsEqual(local, remote))
+	otherRemote := &MaterializedView{Name: "mv", Schema: s, To: "warehouse.users", Def: "SELECT 1"}
+	require.False(t, objectsEqual(remote, otherRemote))
+	// `a.b` is one identifier, unlike `a`.`b`.
+	dottedLocal := &MaterializedView{Name: "mv", Schema: s, To: "`a.b`", Def: "SELECT 1"}
+	dottedQualified := &MaterializedView{Name: "mv", Schema: s, To: "a.b", Def: "SELECT 1"}
+	require.False(t, objectsEqual(dottedLocal, dottedQualified))
+	require.False(t, objectsEqual(local, dottedQualified))
+
+	from, to := schema.New("s"), schema.New("s")
+	from.AddObjects(remote)
+	to.AddObjects(otherRemote)
+	changes, err := (&diff{}).SchemaObjectDiff(from, to, nil)
+	require.NoError(t, err)
+	require.Len(t, changes, 1)
+	mo, ok := changes[0].(*schema.ModifyObject)
+	require.True(t, ok)
+	require.Equal(t, remote, mo.From)
+	require.Equal(t, otherRemote, mo.To)
+}
+
+func TestDiffDictionaryLifetime(t *testing.T) {
+	dictHCL := func(block string) *Dictionary {
+		r := evalRealm(t, fmt.Sprintf(`
+schema "s" {}
+dictionary "d" {
+  schema = schema.s
+  source = sql("CLICKHOUSE(TABLE 'users')")
+  layout = sql("HASH()")
+  key "id" { type = UInt64 }
+  attribute "name" { type = String }
+%s
+}`, block))
+		d, ok := r.Schemas[0].Objects[0].(*Dictionary)
+		require.True(t, ok)
+		return d
+	}
+	inspected := func(expr string) *Dictionary {
+		s := schema.New("s")
+		ddl := "CREATE DICTIONARY s.d (`id` UInt64, `name` String) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'users')) LAYOUT(HASH()) LIFETIME(" + expr + ")"
+		require.NoError(t, addDictionary(s, tableRow{name: "d", engine: "Dictionary", create: ddl}))
+		d, ok := s.Objects[0].(*Dictionary)
+		require.True(t, ok)
+		return d
+	}
+	diffObjects := func(t *testing.T, from, to *Dictionary) []schema.Change {
+		t.Helper()
+		fs, ts := schema.New("s"), schema.New("s")
+		fs.AddObjects(from)
+		ts.AddObjects(to)
+		changes, err := (&diff{}).SchemaObjectDiff(fs, ts, nil)
+		require.NoError(t, err)
+		return changes
+	}
+
+	omitted := dictHCL("")
+	require.Nil(t, omitted.Lifetime)
+	require.Empty(t, diffObjects(t, omitted, inspected("0")))
+	require.Empty(t, diffObjects(t, dictHCL("  lifetime {}"), inspected("0")))
+
+	// Scalar LIFETIME(300) must parse as MIN 0 MAX 300, matching the
+	// server-formatted DDL and a max-only HCL lifetime block.
+	scalar, server := inspected("300"), inspected("MIN 0 MAX 300")
+	require.NotNil(t, scalar.Lifetime)
+	require.Equal(t, 0, scalar.Lifetime.Min)
+	require.Equal(t, 300, scalar.Lifetime.Max)
+	require.True(t, objectsEqual(scalar, server))
+	require.Empty(t, diffObjects(t, dictHCL("  lifetime {\n    max = 300\n  }"), server))
+	require.Empty(t, diffObjects(t, dictHCL("  lifetime {\n    min = 0\n    max = 300\n  }"), scalar))
 }
 
 func TestRealmDiffApplyOrder(t *testing.T) {

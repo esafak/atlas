@@ -7,6 +7,7 @@ package clickhouse
 import (
 	"testing"
 
+	"ariga.io/atlas/sql/migrate"
 	"ariga.io/atlas/sql/schema"
 
 	"github.com/stretchr/testify/require"
@@ -356,6 +357,98 @@ dictionary "user_names" {
 	badMV := &MaterializedView{Name: "m", Def: "SELECT 1", To: "t", Engine: "MergeTree"}
 	_, err = drv.PlanChanges(nil, "apply", []schema.Change{&schema.AddObject{O: badMV}})
 	require.ErrorContains(t, err, "both to and engine")
+}
+
+func TestOrderChangesStable(t *testing.T) {
+	already := []schema.Change{
+		&schema.AddSchema{S: schema.New("s")},
+		&schema.AddTable{T: schema.NewTable("t")},
+		&schema.AddObject{O: &Dictionary{Name: "d"}},
+		&schema.AddObject{O: &View{Name: "v1"}},
+		&schema.AddObject{O: &View{Name: "v2"}},
+		&schema.AddObject{O: &MaterializedView{Name: "m"}},
+		&schema.DropTable{T: schema.NewTable("old")},
+		&schema.DropSchema{S: schema.New("old")},
+	}
+	require.Equal(t, already, orderChanges(already))
+	mixed := []schema.Change{
+		&schema.AddObject{O: &View{Name: "v1"}},
+		&schema.AddObject{O: &View{Name: "v2"}},
+		&schema.AddTable{T: schema.NewTable("t")},
+	}
+	require.Equal(t, []schema.Change{mixed[2], mixed[0], mixed[1]}, orderChanges(mixed))
+}
+
+func TestPlanMaterializedViewTargets(t *testing.T) {
+	s := schema.New("demo")
+	objects := []schema.Object{
+		&MaterializedView{Name: "mv_local", Schema: s, To: "users", Def: "SELECT id FROM users"},
+		&MaterializedView{Name: "mv_local_qualified", Schema: s, To: "`demo`.`users`", Def: "SELECT 1"},
+		&MaterializedView{Name: "mv_remote", Schema: s, To: "other.users", Def: "SELECT id FROM other.users"},
+		&MaterializedView{Name: "mv_quoted_remote", Schema: s, To: "`other.db`.`weird.table`", Def: "SELECT 1"},
+	}
+	changes := make([]schema.Change, 0, len(objects))
+	for _, o := range objects {
+		changes = append(changes, &schema.AddObject{O: o})
+	}
+	q := "override"
+	plan, err := newDriver(&conn{}).PlanChanges(nil, "apply", changes, func(o *migrate.PlanOptions) {
+		o.SchemaQualifier = &q
+	})
+	require.NoError(t, err)
+	var all string
+	for _, c := range plan.Changes {
+		all += c.Cmd + ";\n"
+	}
+	require.Contains(t, all, "CREATE MATERIALIZED VIEW `override`.`mv_local` TO `override`.`users` AS SELECT id FROM users")
+	require.Contains(t, all, "CREATE MATERIALIZED VIEW `override`.`mv_local_qualified` TO `override`.`users` AS SELECT 1")
+	require.Contains(t, all, "CREATE MATERIALIZED VIEW `override`.`mv_remote` TO `other`.`users` AS SELECT id FROM other.users")
+	require.Contains(t, all, "CREATE MATERIALIZED VIEW `override`.`mv_quoted_remote` TO `other.db`.`weird.table` AS SELECT 1")
+	require.NotContains(t, all, "`override`.`other`")
+}
+
+func TestPlanDictionaryLifetime(t *testing.T) {
+	s := schema.New("s")
+	dict := func(name string, l *Lifetime) *Dictionary {
+		return &Dictionary{
+			Name:     name,
+			Schema:   s,
+			Source:   "CLICKHOUSE(TABLE 'users')",
+			Layout:   "HASH()",
+			Keys:     []DictionaryField{{Name: "id", Type: "UInt64"}},
+			Lifetime: l,
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		l    *Lifetime
+		want string
+	}{
+		{name: "nil", l: nil, want: "LIFETIME(0)"},
+		{name: "empty", l: &Lifetime{}, want: "LIFETIME(0)"},
+		{name: "zero", l: &Lifetime{Min: 0, Max: 0, SetMin: true, SetMax: true}, want: "LIFETIME(0)"},
+		{name: "max only", l: &Lifetime{Max: 300, SetMax: true}, want: "LIFETIME(MIN 0 MAX 300)"},
+		{name: "both", l: &Lifetime{Min: 10, Max: 300, SetMin: true, SetMax: true}, want: "LIFETIME(MIN 10 MAX 300)"},
+		{name: "programmatic scalar", l: &Lifetime{Min: 10, Max: 300}, want: "LIFETIME(300)"},
+		{name: "programmatic scalar zero", l: &Lifetime{Min: 10, Max: 0}, want: "LIFETIME(0)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, err := newDriver(&conn{}).PlanChanges(nil, "apply", []schema.Change{
+				&schema.AddObject{O: dict("d", tt.l)},
+			})
+			require.NoError(t, err)
+			require.Contains(t, plan.Changes[0].Cmd, tt.want)
+			require.NotContains(t, plan.Changes[0].Cmd, "LIFETIME(MAX")
+			require.NotContains(t, plan.Changes[0].Cmd, "LIFETIME(MIN 300)")
+			if tt.l != nil && !tt.l.SetMin && !tt.l.SetMax {
+				require.NotContains(t, plan.Changes[0].Cmd, "MIN 10")
+			}
+		})
+	}
+	_, err := newDriver(&conn{}).PlanChanges(nil, "apply", []schema.Change{
+		&schema.AddObject{O: dict("d", &Lifetime{Min: 300, SetMin: true})},
+	})
+	require.ErrorContains(t, err, "min requires max")
 }
 
 func TestScanStmts(t *testing.T) {

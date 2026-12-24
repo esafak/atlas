@@ -705,12 +705,11 @@ func (s *state) createMaterializedViewSQL(mv *MaterializedView, name string) (st
 	var b strings.Builder
 	fmt.Fprintf(&b, "CREATE MATERIALIZED VIEW %s", name)
 	if mv.To != "" {
-		target := normalizeRefName(mv.To)
-		sn := ""
-		if mv.Schema != nil {
-			sn = mv.Schema.Name
+		target, err := s.materializedTargetSQL(mv)
+		if err != nil {
+			return "", err
 		}
-		fmt.Fprintf(&b, " TO %s", s.qualify(sn, target))
+		fmt.Fprintf(&b, " TO %s", target)
 	}
 	if mv.Engine != "" {
 		e, err := validateEngine(mv.Engine, mv.Name)
@@ -727,6 +726,34 @@ func (s *state) createMaterializedViewSQL(mv *MaterializedView, name string) (st
 	}
 	fmt.Fprintf(&b, " AS %s", normalizeExpr(mv.Def))
 	return b.String(), nil
+}
+
+func (s *state) materializedTargetSQL(mv *MaterializedView) (string, error) {
+	sn := ""
+	if mv.Schema != nil {
+		sn = mv.Schema.Name
+	}
+	target, err := canonicalMVTarget(mv.To, sn)
+	if err != nil {
+		return "", fmt.Errorf("clickhouse: materialized view %q target: %w", mv.Name, err)
+	}
+	parts, err := splitQualifiedIdent(target)
+	if err != nil {
+		return "", fmt.Errorf("clickhouse: materialized view %q target: %w", mv.Name, err)
+	}
+	if len(parts) == 2 {
+		// A cross-database target keeps its explicit database and bypasses
+		// SchemaQualifier, which applies only to the object's schema.
+		return quoteTargetIdent(parts[0]) + "." + quoteTargetIdent(parts[1]), nil
+	}
+	q := sn
+	if s.SchemaQualifier != nil {
+		q = *s.SchemaQualifier
+	}
+	if q == "" {
+		return quoteTargetIdent(parts[0]), nil
+	}
+	return quoteTargetIdent(q) + "." + quoteTargetIdent(parts[0]), nil
 }
 
 func (s *state) createDictionarySQL(d *Dictionary, name string) (string, error) {
@@ -759,15 +786,19 @@ func (s *state) createDictionarySQL(d *Dictionary, name string) (string, error) 
 	fmt.Fprintf(&b, "SOURCE(%s)\n", src)
 	fmt.Fprintf(&b, "LAYOUT(%s)\n", d.Layout)
 	if d.Lifetime != nil {
+		min, max, err := canonicalLifetime(d.Lifetime)
+		if err != nil {
+			return "", fmt.Errorf("clickhouse: dictionary %q lifetime: %w", d.Name, err)
+		}
 		switch {
-		case d.Lifetime.SetMin && d.Lifetime.SetMax:
-			fmt.Fprintf(&b, "LIFETIME(MIN %d MAX %d)\n", d.Lifetime.Min, d.Lifetime.Max)
-		case d.Lifetime.SetMax:
-			fmt.Fprintf(&b, "LIFETIME(MAX %d)\n", d.Lifetime.Max)
-		case d.Lifetime.SetMin:
-			fmt.Fprintf(&b, "LIFETIME(MIN %d)\n", d.Lifetime.Min)
+		case min == 0 && max == 0:
+			b.WriteString("LIFETIME(0)\n")
+		case !d.Lifetime.SetMin && !d.Lifetime.SetMax:
+			// Preserve the scalar form for programmatic lifetimes without
+			// explicit presence flags.
+			fmt.Fprintf(&b, "LIFETIME(%d)\n", max)
 		default:
-			fmt.Fprintf(&b, "LIFETIME(%d)\n", d.Lifetime.Max)
+			fmt.Fprintf(&b, "LIFETIME(MIN %d MAX %d)\n", min, max)
 		}
 	} else {
 		b.WriteString("LIFETIME(0)\n")
@@ -846,6 +877,7 @@ func (*Driver) ScanStmts(input string) ([]*migrate.Stmt, error) {
 			BackslashEscapes:    true,
 			HashComments:        true,
 			DoubleSlashComments: true,
+			NestedBlockComments: true,
 		},
 	}).Scan(input)
 }
