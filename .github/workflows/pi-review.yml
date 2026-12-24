@@ -168,7 +168,7 @@ jobs:
           printf 'PI_API_KEY=%s\n' "$key" >> "$GITHUB_ENV"
 
       - name: Pi Reviewer
-        uses: esafak/pi-reviewer@546613d31dd3acdcbb365498b3af6984f8420ddd # esafak/pi-reviewer#177
+        uses: esafak/pi-reviewer@68caeebf05dc6650508e3a0ca221da2087799b37 # main
         env:
           EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
         with:
