@@ -23,7 +23,7 @@ var (
 )
 
 func init() {
-	data.GoVersions = goVersions{"1.26.4"}
+	data.GoVersions = goVersions{"1.26.12"}
 	data.GlobalEnv = []struct{ K, V string }{
 		{K: "ATLAS_NO_UPGRADE_SUGGESTIONS", V: "1"},
 	}

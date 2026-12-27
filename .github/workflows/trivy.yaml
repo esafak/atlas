@@ -1,0 +1,80 @@
+name: Security - Trivy (Atlas binary)
+
+# Scan the Atlas binary that ships in the Alpine image for CRITICAL/HIGH
+# vulnerabilities with a fix available. This gate lives at the source:
+# a Go stdlib CVE in the binary built from cmd/atlas/go.mod otherwise
+# only surfaces downstream, when a pinned Atlas image is repinned in
+# archipelagoAI/configs and its fan-out image scan rejects it.
+# The weekly schedule catches newly disclosed CVEs that are fixed in a
+# newer Go patch release even when no code changed in between.
+on:
+  pull_request:
+    paths:
+      - "cmd/atlas/**"
+      - "internal/integration/**"
+      - "atlasexec/**"
+      - "schemahcl/**"
+      - "sql/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/trivy.yaml"
+  push:
+    branches:
+      - dev
+      - master
+    paths:
+      - "cmd/atlas/**"
+      - "internal/integration/**"
+      - "atlasexec/**"
+      - "schemahcl/**"
+      - "sql/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/trivy.yaml"
+  schedule:
+    - cron: "27 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  ATLAS_NO_UPGRADE_SUGGESTIONS: 1
+  # Keep in step with the Trivy release used by the configs image gate.
+  TRIVY_VERSION: "0.77.0"
+
+jobs:
+  trivy:
+    name: Trivy scan of Atlas binary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: cmd/atlas/go.mod
+      - name: Build Atlas binary
+        working-directory: cmd/atlas
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          mkdir -p ../../dist-rootfs/usr/local/bin
+          go build -trimpath \
+            -ldflags "-s -w -X ariga.io/atlas/cmd/atlas/internal/cmdapi.version=dev-${GITHUB_SHA} -X ariga.io/atlas/cmd/atlas/internal/cmdapi.flavor=community" \
+            -o ../../dist-rootfs/usr/local/bin/atlas .
+      - name: Scan Atlas binary with Trivy
+        run: |
+          docker run --rm \
+            --volume "$PWD/dist-rootfs:/scan:ro" \
+            "ghcr.io/aquasecurity/trivy:${TRIVY_VERSION}" \
+            rootfs /scan \
+              --scanners vuln \
+              --pkg-types os,library \
+              --severity CRITICAL,HIGH \
+              --ignore-unfixed \
+              --exit-code 1
