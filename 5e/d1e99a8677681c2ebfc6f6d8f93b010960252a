@@ -1,0 +1,14 @@
+.github/workflows/trivy.yaml
+  h_ea91e2db23540f 1-80
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5ed1e99a8677681c2ebfc6f6d8f93b010960252a",
+  "prompts": {},
+  "humans": {
+    "h_ea91e2db23540f": {
+      "author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
