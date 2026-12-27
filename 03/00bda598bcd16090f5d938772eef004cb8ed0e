@@ -1,0 +1,27 @@
+.github/workflows/ci-go_oss.yaml
+  s_fd83c53bf29491::t_e36ea01c54d7a4 60
+cmd/atlas/go.mod
+  s_fd83c53bf29491::t_65c1ade40ffad0 3
+go.mod
+  s_fd83c53bf29491::t_ca652036162337 3
+internal/ci/jobs_oss.go
+  s_fd83c53bf29491::t_da8fee7354cbf3 26
+internal/integration/go.mod
+  s_fd83c53bf29491::t_63efc9a6edd8fe 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0300bda598bcd16090f5d938772eef004cb8ed0e",
+  "prompts": {},
+  "sessions": {
+    "s_fd83c53bf29491": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d4a5dc6c3ffe0WoiuboaFpLrQj",
+        "model": "muse-ember-1.1"
+      },
+      "human_author": "Emre Şafak <3928300+esafak@users.noreply.github.com>"
+    }
+  }
+}
